@@ -1,0 +1,414 @@
+package git
+
+import (
+	"bufio"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+
+	"gcommit/internal/ignore"
+)
+
+// Client handles Git operations
+type Client struct{}
+
+// New creates a new Git client
+func New() *Client {
+	return &Client{}
+}
+
+// IsGitRepo checks if the current directory is a Git repository
+func (c *Client) IsGitRepo() bool {
+	cmd := exec.Command("git", "rev-parse", "--git-dir")
+	err := cmd.Run()
+	return err == nil
+}
+
+// HasStagedChanges checks if there are any staged changes
+func (c *Client) HasStagedChanges() (bool, error) {
+	cmd := exec.Command("git", "diff", "--cached", "--name-only")
+	output, err := cmd.Output()
+	if err != nil {
+		return false, fmt.Errorf("failed to check staged changes: %w", err)
+	}
+
+	return len(strings.TrimSpace(string(output))) > 0, nil
+}
+
+// GetStagedDiff returns the staged diff as a slice of strings
+func (c *Client) GetStagedDiff() ([]string, error) {
+	cmd := exec.Command("git", "diff", "--cached", "--no-color")
+	output, err := cmd.Output()
+	if err != nil {
+		return nil, fmt.Errorf("failed to get staged diff: %w", err)
+	}
+
+	var lines []string
+	scanner := bufio.NewScanner(strings.NewReader(string(output)))
+	for scanner.Scan() {
+		lines = append(lines, scanner.Text())
+	}
+
+	if err := scanner.Err(); err != nil {
+		return nil, fmt.Errorf("failed to scan diff output: %w", err)
+	}
+
+	return lines, nil
+}
+
+// GetRepoInfo returns basic repository information
+func (c *Client) GetRepoInfo() (*RepoInfo, error) {
+	info := &RepoInfo{}
+
+	// Get repository root
+	cmd := exec.Command("git", "rev-parse", "--show-toplevel")
+	output, err := cmd.Output()
+	if err != nil {
+		return nil, fmt.Errorf("failed to get repo root: %w", err)
+	}
+	info.Root = strings.TrimSpace(string(output))
+
+	// Get current branch
+	cmd = exec.Command("git", "branch", "--show-current")
+	output, err = cmd.Output()
+	if err != nil {
+		return nil, fmt.Errorf("failed to get current branch: %w", err)
+	}
+	info.Branch = strings.TrimSpace(string(output))
+
+	// Get repository name from remote origin or directory name
+	cmd = exec.Command("git", "remote", "get-url", "origin")
+	output, err = cmd.Output()
+	if err == nil {
+		remoteURL := strings.TrimSpace(string(output))
+		info.Name = extractRepoNameFromURL(remoteURL)
+	} else {
+		// Fallback to directory name
+		info.Name = filepath.Base(info.Root)
+	}
+
+	return info, nil
+}
+
+// GetStagedFiles returns a list of staged files with their status, filtered by .gcommitignore
+func (c *Client) GetStagedFiles() ([]FileStatus, error) {
+	cmd := exec.Command("git", "diff", "--cached", "--name-status")
+	output, err := cmd.Output()
+	if err != nil {
+		return nil, fmt.Errorf("failed to get staged files: %w", err)
+	}
+
+	// Load .gcommitignore patterns
+	repoInfo, err := c.GetRepoInfo()
+	if err != nil {
+		return nil, fmt.Errorf("failed to get repo info: %w", err)
+	}
+
+	ignoreParser := ignore.New()
+	if err := ignoreParser.LoadFromRepo(repoInfo.Root); err != nil {
+		return nil, fmt.Errorf("failed to load .gcommitignore: %w", err)
+	}
+
+	var files []FileStatus
+	scanner := bufio.NewScanner(strings.NewReader(string(output)))
+	for scanner.Scan() {
+		line := strings.TrimSpace(scanner.Text())
+		if line == "" {
+			continue
+		}
+
+		parts := strings.Fields(line)
+		if len(parts) >= 2 {
+			path := strings.Join(parts[1:], " ")
+
+			// Check if file should be ignored
+			if !ignoreParser.ShouldIgnore(path) {
+				status := FileStatus{
+					Status: parts[0],
+					Path:   path,
+				}
+				files = append(files, status)
+			}
+		}
+	}
+
+	return files, nil
+}
+
+// Commit creates a commit with the given message
+func (c *Client) Commit(message string) error {
+	cmd := exec.Command("git", "commit", "-m", message)
+	output, err := cmd.CombinedOutput()
+	outputStr := string(output)
+
+	if err != nil {
+		// Check for common git commit errors and provide helpful messages
+		if strings.Contains(outputStr, "Author identity unknown") ||
+			strings.Contains(outputStr, "Please tell me who you are") ||
+			strings.Contains(outputStr, "unable to auto-detect email address") {
+			return fmt.Errorf("git user identity not configured. Run:\n  git config --global user.name \"Your Name\"\n  git config --global user.email \"you@example.com\"")
+		}
+		if strings.Contains(outputStr, "nothing to commit") {
+			return fmt.Errorf("no changes to commit")
+		}
+		if strings.Contains(outputStr, "cannot lock ref") || strings.Contains(outputStr, "HEAD.lock") {
+			return fmt.Errorf("git lock file conflict. Another git process may be running or crashed.\nTo fix: rm .git/HEAD.lock\nOr wait for other git processes to finish")
+		}
+		return fmt.Errorf("git commit failed: %s", outputStr)
+	}
+
+	// Check if commit was successful but there are warnings about lock files
+	if strings.Contains(outputStr, "cannot lock ref") || strings.Contains(outputStr, "HEAD.lock") {
+		return fmt.Errorf("git lock file conflict. Another git process may be running or crashed.\nTo fix: rm .git/HEAD.lock\nOr wait for other git processes to finish")
+	}
+
+	return nil
+}
+
+// Push pushes the current branch to remote origin
+func (c *Client) Push() error {
+	// First check if we have a remote origin
+	cmd := exec.Command("git", "remote", "get-url", "origin")
+	_, err := cmd.Output()
+	if err != nil {
+		return fmt.Errorf("no remote origin configured")
+	}
+
+	// Get current branch
+	branch, err := c.GetCurrentBranch()
+	if err != nil {
+		return fmt.Errorf("failed to get current branch: %w", err)
+	}
+
+	// Push to origin
+	cmd = exec.Command("git", "push", "origin", branch)
+	output, err := cmd.CombinedOutput()
+	if err != nil {
+		outputStr := string(output)
+		if strings.Contains(outputStr, "no upstream branch") {
+			// Set upstream and push
+			cmd = exec.Command("git", "push", "--set-upstream", "origin", branch)
+			output, err = cmd.CombinedOutput()
+			if err != nil {
+				return fmt.Errorf("failed to push with upstream: %s", string(output))
+			}
+		} else {
+			return fmt.Errorf("git push failed: %s", outputStr)
+		}
+	}
+	return nil
+}
+
+// GetUnstagedFiles returns a list of unstaged files with their status, filtered by .gcommitignore
+func (c *Client) GetUnstagedFiles() ([]FileStatus, error) {
+	cmd := exec.Command("git", "status", "--porcelain")
+	output, err := cmd.Output()
+	if err != nil {
+		return nil, fmt.Errorf("failed to get unstaged files: %w", err)
+	}
+
+	// Load .gcommitignore patterns
+	repoInfo, err := c.GetRepoInfo()
+	if err != nil {
+		return nil, fmt.Errorf("failed to get repo info: %w", err)
+	}
+
+	ignoreParser := ignore.New()
+	if err := ignoreParser.LoadFromRepo(repoInfo.Root); err != nil {
+		return nil, fmt.Errorf("failed to load .gcommitignore: %w", err)
+	}
+
+	var files []FileStatus
+	scanner := bufio.NewScanner(strings.NewReader(string(output)))
+	for scanner.Scan() {
+		line := strings.TrimSpace(scanner.Text())
+		if line == "" {
+			continue
+		}
+
+		if len(line) >= 3 {
+			status := string(line[0:2])
+			path := strings.TrimSpace(line[3:])
+
+			// Include files that have unstaged changes
+			// For git status --porcelain:
+			// - First character: staged changes
+			// - Second character: unstaged changes
+			// We want files with unstaged changes (second character is not ' ' or '.')
+			// OR files that are untracked (status starts with '??')
+			if line[1] != ' ' && line[1] != '.' || strings.HasPrefix(status, "??") {
+				// Check if file should be ignored
+				if !ignoreParser.ShouldIgnore(path) {
+					files = append(files, FileStatus{
+						Status: status,
+						Path:   path,
+					})
+				}
+			}
+		}
+	}
+
+	return files, nil
+}
+
+// HasUnstagedChanges checks if there are any unstaged changes
+func (c *Client) HasUnstagedChanges() (bool, error) {
+	files, err := c.GetUnstagedFiles()
+	if err != nil {
+		return false, err
+	}
+	return len(files) > 0, nil
+}
+
+// StageFiles stages the specified files
+func (c *Client) StageFiles(files []string) error {
+	if len(files) == 0 {
+		return nil
+	}
+
+	args := append([]string{"add"}, files...)
+	cmd := exec.Command("git", args...)
+	cmd.Stdout = os.Stdout
+	cmd.Stderr = os.Stderr
+
+	if err := cmd.Run(); err != nil {
+		return fmt.Errorf("failed to stage files: %w", err)
+	}
+
+	return nil
+}
+
+// StageAllFiles stages all unstaged files
+func (c *Client) StageAllFiles() error {
+	cmd := exec.Command("git", "add", ".")
+	cmd.Stdout = os.Stdout
+	cmd.Stderr = os.Stderr
+
+	if err := cmd.Run(); err != nil {
+		return fmt.Errorf("failed to stage all files: %w", err)
+	}
+
+	return nil
+}
+
+// GetLastCommitMessage returns the last commit message
+func (c *Client) GetLastCommitMessage() (string, error) {
+	cmd := exec.Command("git", "log", "-1", "--pretty=format:%s")
+	output, err := cmd.Output()
+	if err != nil {
+		return "", fmt.Errorf("failed to get last commit message: %w", err)
+	}
+
+	return strings.TrimSpace(string(output)), nil
+}
+
+// GetCurrentBranch returns the current git branch
+func (c *Client) GetCurrentBranch() (string, error) {
+	cmd := exec.Command("git", "rev-parse", "--abbrev-ref", "HEAD")
+	output, err := cmd.Output()
+	if err != nil {
+		return "", fmt.Errorf("failed to get current branch: %w", err)
+	}
+	return strings.TrimSpace(string(output)), nil
+}
+
+// GetUserName returns the git user.name configuration
+func (c *Client) GetUserName() (string, error) {
+	cmd := exec.Command("git", "config", "user.name")
+	output, err := cmd.Output()
+	if err != nil {
+		return "", fmt.Errorf("failed to get git user.name: %w", err)
+	}
+	return strings.TrimSpace(string(output)), nil
+}
+
+// GetUserEmail returns the git user.email configuration
+func (c *Client) GetUserEmail() (string, error) {
+	cmd := exec.Command("git", "config", "user.email")
+	output, err := cmd.Output()
+	if err != nil {
+		return "", fmt.Errorf("failed to get git user.email: %w", err)
+	}
+	return strings.TrimSpace(string(output)), nil
+}
+
+// GetUserSignature returns the git user signature for Signed-off-by footer
+func (c *Client) GetUserSignature() (string, error) {
+	name, err := c.GetUserName()
+	if err != nil {
+		return "", err
+	}
+
+	email, err := c.GetUserEmail()
+	if err != nil {
+		return "", err
+	}
+
+	if name == "" || email == "" {
+		return "", fmt.Errorf("git user.name and user.email must be configured")
+	}
+
+	return fmt.Sprintf("%s <%s>", name, email), nil
+}
+
+// RepoInfo contains basic repository information
+type RepoInfo struct {
+	Root   string
+	Branch string
+	Name   string
+}
+
+// FileStatus represents a file with its git status
+type FileStatus struct {
+	Status string
+	Path   string
+}
+
+// GetStatusDisplay returns the display text and color for a git status
+func (fs FileStatus) GetStatusDisplay() (string, string) {
+	switch fs.Status {
+	case "A":
+		return "new file:", "green"
+	case "M":
+		return "modified:", "yellow"
+	case "D":
+		return "deleted:", "red"
+	case "R":
+		return "renamed:", "blue"
+	case "C":
+		return "copied:", "blue"
+	case "U":
+		return "unmerged:", "red"
+	case "T":
+		return "type changed:", "magenta"
+	case "??":
+		return "untracked:", "cyan"
+	case "!!":
+		return "ignored:", "white"
+	default:
+		return "unknown:", "white"
+	}
+}
+
+// extractRepoNameFromURL extracts repository name from Git URL
+func extractRepoNameFromURL(url string) string {
+	// Handle SSH URLs like git@github.com:user/repo.git
+	if strings.Contains(url, ":") && !strings.HasPrefix(url, "http") {
+		parts := strings.Split(url, ":")
+		if len(parts) > 1 {
+			path := parts[len(parts)-1]
+			return strings.TrimSuffix(filepath.Base(path), ".git")
+		}
+	}
+
+	// Handle HTTPS URLs
+	if strings.HasPrefix(url, "http") {
+		path := strings.TrimSuffix(url, ".git")
+		return filepath.Base(path)
+	}
+
+	// Fallback
+	return filepath.Base(strings.TrimSuffix(url, ".git"))
+}

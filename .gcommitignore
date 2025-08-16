@@ -1,0 +1,45 @@
+# .gcommitignore - Files to exclude from gcommit staging and analysis
+# This file uses gitignore-style patterns
+
+# Compiled binaries
+*.exe
+*.dll
+*.so
+*.dylib
+
+# Log files
+*.log
+logs/
+
+# Temporary files
+*.tmp
+*.temp
+.DS_Store
+Thumbs.db
+
+# IDE files
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# Build artifacts
+dist/
+build/
+target/
+
+# Dependencies (uncomment if you want to ignore)
+# node_modules/
+# vendor/
+
+# Large files that don't need commit messages
+*.zip
+*.tar.gz
+*.rar
+
+# Example patterns:
+# specific-file.txt        # Ignore specific file
+# *.extension             # Ignore all files with extension
+# directory/              # Ignore entire directory
+# path/to/file.txt        # Ignore specific path
+# *.{jpg,png,gif}         # Ignore multiple extensions
