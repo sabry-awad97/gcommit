@@ -128,27 +128,30 @@ func (c *Client) ShowVerboseInfo(message string) {
 
 // ShowCommitMessage displays the generated commit message in a beautiful box with markdown parsing
 func (c *Client) ShowCommitMessage(message string) {
-	// Get terminal width and calculate content width
+	// Get terminal width and calculate optimal dimensions
 	termWidth := getTerminalWidth()
-	contentWidth := max(
-		// Account for borders and padding (2 border + 4 padding)
-		termWidth-6,
-		// Minimum content width
-		40,
-	)
 
-	// Create dynamic commit message style
+	// Calculate content width accounting for borders, padding, and margins
+	// Border: 2 chars, Padding: 4 chars (2 left + 2 right), Margin: 2 chars
+	borderAndPadding := 8
+	contentWidth := max(termWidth-borderAndPadding, 40) // Minimum 40 chars
+
+	// Create dynamic commit message style with full terminal utilization
 	commitMessageStyle := lipgloss.NewStyle().
 		Foreground(lipgloss.Color("#FFFFFF")).
 		Padding(1, 2).
 		Margin(1, 0).
 		Border(lipgloss.RoundedBorder()).
 		BorderForeground(primaryColor).
-		Width(termWidth - 2) // Full width minus border
+		Width(termWidth - 2) // Full terminal width minus border chars
 
-	parsedMessage := c.parseMarkdown(message)
-	wrappedMessage := wrapText(parsedMessage, contentWidth)
-	formatted := commitMessageStyle.Render(wrappedMessage)
+	// Apply intelligent text wrapping with markdown preservation
+	wrappedMessage := c.wrapTextWithMarkdown(message, contentWidth)
+
+	// Parse markdown after wrapping to preserve styling
+	parsedMessage := c.parseMarkdown(wrappedMessage)
+
+	formatted := commitMessageStyle.Render(parsedMessage)
 	fmt.Println(formatted)
 }
 
@@ -177,8 +180,8 @@ func (c *Client) parseMarkdown(text string) string {
 	// Parse > quotes
 	lines := strings.Split(text, "\n")
 	for i, line := range lines {
-		if strings.HasPrefix(strings.TrimSpace(line), ">") {
-			quotedText := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(line), ">"))
+		if after, ok :=strings.CutPrefix(strings.TrimSpace(line), ">"); ok  {
+			quotedText := strings.TrimSpace(after)
 			lines[i] = "▌ " + quoteStyle.Render(quotedText)
 		}
 	}
@@ -200,61 +203,235 @@ func (c *Client) parseMarkdown(text string) string {
 	return text
 }
 
-// wrapText wraps text to fit within specified width while preserving existing newlines
-func wrapText(text string, width int) string {
+// wrapTextWithMarkdown wraps text while preserving markdown formatting and structure
+func (c *Client) wrapTextWithMarkdown(text string, width int) string {
 	// Split by existing newlines first to preserve structure
 	paragraphs := strings.Split(text, "\n")
 	var wrappedParagraphs []string
 
 	for _, paragraph := range paragraphs {
-		paragraph = strings.TrimSpace(paragraph)
+		// Preserve leading/trailing whitespace for formatting
+		originalParagraph := paragraph
+		trimmedParagraph := strings.TrimSpace(paragraph)
 
-		// Empty lines should be preserved
-		if paragraph == "" {
-			wrappedParagraphs = append(wrappedParagraphs, "")
+		// Empty lines should be preserved exactly
+		if trimmedParagraph == "" {
+			wrappedParagraphs = append(wrappedParagraphs, originalParagraph)
+			continue
+		}
+
+		// Preserve special formatting lines (headers, bullets, quotes)
+		if c.isSpecialFormattingLine(trimmedParagraph) {
+			// For special lines, only wrap if they're extremely long
+			if runewidth.StringWidth(trimmedParagraph) <= width {
+				wrappedParagraphs = append(wrappedParagraphs, originalParagraph)
+				continue
+			}
+			// For very long special lines, wrap but preserve prefix
+			wrapped := c.wrapSpecialLine(originalParagraph, width)
+			wrappedParagraphs = append(wrappedParagraphs, wrapped)
 			continue
 		}
 
 		// If paragraph fits within width, keep as is
-		if runewidth.StringWidth(paragraph) <= width {
-			wrappedParagraphs = append(wrappedParagraphs, paragraph)
+		if runewidth.StringWidth(trimmedParagraph) <= width {
+			wrappedParagraphs = append(wrappedParagraphs, originalParagraph)
 			continue
 		}
 
-		// Wrap long paragraphs
-		words := strings.Fields(paragraph)
-		if len(words) == 0 {
-			wrappedParagraphs = append(wrappedParagraphs, paragraph)
-			continue
-		}
-
-		var lines []string
-		var currentLine strings.Builder
-
-		for _, word := range words {
-			// If adding this word would exceed width, start new line
-			currentLineWidth := runewidth.StringWidth(currentLine.String())
-			wordWidth := runewidth.StringWidth(word)
-			if currentLine.Len() > 0 && currentLineWidth+1+wordWidth > width {
-				lines = append(lines, currentLine.String())
-				currentLine.Reset()
-			}
-
-			if currentLine.Len() > 0 {
-				currentLine.WriteString(" ")
-			}
-			currentLine.WriteString(word)
-		}
-
-		// Add the last line if it has content
-		if currentLine.Len() > 0 {
-			lines = append(lines, currentLine.String())
-		}
-
-		wrappedParagraphs = append(wrappedParagraphs, strings.Join(lines, "\n"))
+		// Wrap long paragraphs with markdown awareness
+		wrapped := c.wrapParagraphWithMarkdown(originalParagraph, width)
+		wrappedParagraphs = append(wrappedParagraphs, wrapped)
 	}
 
 	return strings.Join(wrappedParagraphs, "\n")
+}
+
+// isSpecialFormattingLine checks if a line has special markdown formatting
+func (c *Client) isSpecialFormattingLine(line string) bool {
+	trimmed := strings.TrimSpace(line)
+
+	// Headers
+	if strings.HasPrefix(trimmed, "#") {
+		return true
+	}
+
+	// Bullet points
+	if strings.HasPrefix(trimmed, "- ") || strings.HasPrefix(trimmed, "* ") || strings.HasPrefix(trimmed, "• ") {
+		return true
+	}
+
+	// Quotes
+	if strings.HasPrefix(trimmed, "> ") {
+		return true
+	}
+
+	// Numbered lists
+	if len(trimmed) > 2 && trimmed[1] == '.' && trimmed[0] >= '0' && trimmed[0] <= '9' {
+		return true
+	}
+
+	return false
+}
+
+// wrapSpecialLine wraps special formatting lines while preserving their prefix
+func (c *Client) wrapSpecialLine(line string, width int) string {
+	trimmed := strings.TrimSpace(line)
+
+	// Extract prefix and content
+	var prefix, content string
+
+	if strings.HasPrefix(trimmed, "### ") {
+		prefix = "### "
+		content = strings.TrimPrefix(trimmed, "### ")
+	} else if strings.HasPrefix(trimmed, "## ") {
+		prefix = "## "
+		content = strings.TrimPrefix(trimmed, "## ")
+	} else if strings.HasPrefix(trimmed, "# ") {
+		prefix = "# "
+		content = strings.TrimPrefix(trimmed, "# ")
+	} else if strings.HasPrefix(trimmed, "- ") {
+		prefix = "- "
+		content = strings.TrimPrefix(trimmed, "- ")
+	} else if strings.HasPrefix(trimmed, "* ") {
+		prefix = "* "
+		content = strings.TrimPrefix(trimmed, "* ")
+	} else if strings.HasPrefix(trimmed, "• ") {
+		prefix = "• "
+		content = strings.TrimPrefix(trimmed, "• ")
+	} else if strings.HasPrefix(trimmed, "> ") {
+		prefix = "> "
+		content = strings.TrimPrefix(trimmed, "> ")
+	} else {
+		// Fallback for other special lines
+		return line
+	}
+
+	// Calculate available width for content
+	prefixWidth := runewidth.StringWidth(prefix)
+	contentWidth := width - prefixWidth
+
+	if contentWidth < 10 {
+		// If not enough space, return as is
+		return line
+	}
+
+	// Wrap the content part
+	wrappedContent := c.wrapParagraphWithMarkdown(content, contentWidth)
+
+	// Add prefix to each line
+	lines := strings.Split(wrappedContent, "\n")
+	for i, contentLine := range lines {
+		if i == 0 {
+			lines[i] = prefix + contentLine
+		} else {
+			// Indent continuation lines
+			lines[i] = strings.Repeat(" ", prefixWidth) + contentLine
+		}
+	}
+
+	return strings.Join(lines, "\n")
+}
+
+// wrapParagraphWithMarkdown wraps a paragraph while preserving inline markdown
+func (c *Client) wrapParagraphWithMarkdown(paragraph string, width int) string {
+	// Split into words while preserving markdown tokens
+	words := c.splitWordsWithMarkdown(paragraph)
+	if len(words) == 0 {
+		return paragraph
+	}
+
+	var lines []string
+	var currentLine strings.Builder
+
+	for _, word := range words {
+		// Calculate visual width (important for styled text)
+		currentLineWidth := runewidth.StringWidth(currentLine.String())
+		wordWidth := runewidth.StringWidth(word)
+
+		// If adding this word would exceed width, start new line
+		if currentLine.Len() > 0 && currentLineWidth+1+wordWidth > width {
+			lines = append(lines, currentLine.String())
+			currentLine.Reset()
+		}
+
+		if currentLine.Len() > 0 {
+			currentLine.WriteString(" ")
+		}
+		currentLine.WriteString(word)
+	}
+
+	// Add the last line if it has content
+	if currentLine.Len() > 0 {
+		lines = append(lines, currentLine.String())
+	}
+
+	return strings.Join(lines, "\n")
+}
+
+// splitWordsWithMarkdown splits text into words while keeping markdown tokens intact
+func (c *Client) splitWordsWithMarkdown(text string) []string {
+	// This function ensures that markdown tokens like **bold** or `code`
+	// are not split across lines
+
+	var words []string
+	var currentWord strings.Builder
+	inMarkdown := false
+	markdownChar := byte(0)
+
+	for i := 0; i < len(text); i++ {
+		char := text[i]
+
+		// Handle markdown delimiters
+		if !inMarkdown && (char == '*' || char == '`') {
+			// Check for double asterisk
+			if char == '*' && i+1 < len(text) && text[i+1] == '*' {
+				inMarkdown = true
+				markdownChar = '*'
+				currentWord.WriteByte(char)
+				i++ // Skip next asterisk
+				currentWord.WriteByte(text[i])
+				continue
+			} else if char == '`' {
+				inMarkdown = true
+				markdownChar = '`'
+				currentWord.WriteByte(char)
+				continue
+			}
+		} else if inMarkdown {
+			currentWord.WriteByte(char)
+			// Check for end of markdown
+			if markdownChar == '*' && char == '*' && i+1 < len(text) && text[i+1] == '*' {
+				i++ // Skip next asterisk
+				currentWord.WriteByte(text[i])
+				inMarkdown = false
+				markdownChar = 0
+				continue
+			} else if markdownChar == '`' && char == '`' {
+				inMarkdown = false
+				markdownChar = 0
+				continue
+			}
+			continue
+		}
+
+		// Handle regular characters
+		if char == ' ' || char == '\t' {
+			if currentWord.Len() > 0 {
+				words = append(words, currentWord.String())
+				currentWord.Reset()
+			}
+		} else {
+			currentWord.WriteByte(char)
+		}
+	}
+
+	// Add the last word if it has content
+	if currentWord.Len() > 0 {
+		words = append(words, currentWord.String())
+	}
+
+	return words
 }
 
 // ShowSpinner displays a spinner with a message

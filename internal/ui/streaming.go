@@ -25,14 +25,18 @@ type StreamingModel struct {
 	width       int
 }
 
-// NewStreamingModel creates a new streaming model
+// NewStreamingModel creates a new streaming model with dynamic width
 func NewStreamingModel(title string, width int) StreamingModel {
 	s := spinner.New()
 	s.Spinner = spinner.Dot
 	s.Style = lipgloss.NewStyle().Foreground(lipgloss.Color("205"))
 
+	// Calculate optimal viewport dimensions for full terminal utilization
+	// Account for borders (2), padding (2), and margins (2) = 6 total
+	viewportWidth := max(width-6, 40) // Minimum 40 chars for readability
+
 	// Create viewport for dynamic content display - start with minimal height
-	vp := viewport.New(width-4, 5) // Start small, will grow dynamically, less padding for more width
+	vp := viewport.New(viewportWidth, 5) // Start small, will grow dynamically
 	vp.Style = lipgloss.NewStyle().
 		Border(lipgloss.RoundedBorder()).
 		BorderForeground(lipgloss.Color("240")).
@@ -62,14 +66,24 @@ func (m *StreamingModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	switch msg := msg.(type) {
 	case tea.WindowSizeMsg:
-		// Update viewport size when window changes
-		m.viewport.Width = msg.Width - 4
+		// Update model width and recalculate viewport dimensions
 		m.width = msg.Width
 
-		// Recalculate height based on content
+		// Calculate optimal viewport width for full terminal utilization
+		// Account for borders (2), padding (2), and margins (2) = 6 total
+		viewportWidth := max(msg.Width-6, 40) // Minimum 40 chars for readability
+		m.viewport.Width = viewportWidth
+
+		// Recalculate height based on content and available space
 		if m.content.Len() > 0 {
 			content := strings.TrimSpace(m.content.String())
-			lines := strings.Split(content, "\n")
+
+			// Apply intelligent text wrapping with new width
+			wrappedContent := m.wrapContentForDisplay(content, viewportWidth)
+			m.viewport.SetContent(wrappedContent)
+
+			// Calculate optimal height based on wrapped content
+			lines := strings.Split(wrappedContent, "\n")
 			contentLines := len(lines)
 
 			// Calculate height to show all content
@@ -98,13 +112,15 @@ func (m *StreamingModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case StreamChunkMsg:
 		m.content.WriteString(msg.Content)
 
-		// Update viewport content with markdown styling
+		// Update viewport content with intelligent wrapping and markdown styling
 		content := strings.TrimSpace(m.content.String()) // Clean up content
-		styledContent := m.styleMarkdownContent(content)
-		m.viewport.SetContent(styledContent)
 
-		// Dynamically adjust viewport height to show complete content
-		lines := strings.Split(content, "\n")
+		// Apply intelligent text wrapping with current viewport width
+		wrappedContent := m.wrapContentForDisplay(content, m.viewport.Width)
+		m.viewport.SetContent(wrappedContent)
+
+		// Dynamically adjust viewport height based on wrapped content
+		lines := strings.Split(wrappedContent, "\n")
 		contentLines := len(lines)
 
 		// Calculate height to show all content (no scrolling needed)
@@ -138,19 +154,19 @@ func (m *StreamingModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 func (m StreamingModel) View() string {
 	var b strings.Builder
 
-	// Title with border
+	// Title with dynamic border width for full terminal utilization
 	titleStyle := lipgloss.NewStyle().
 		Bold(true).
 		Foreground(lipgloss.Color("86")).
 		Border(lipgloss.RoundedBorder()).
 		BorderForeground(lipgloss.Color("86")).
 		Padding(0, 1).
-		Width(m.width - 4)
+		Width(m.width - 2) // Full terminal width minus border chars
 
 	b.WriteString(titleStyle.Render(m.title))
 	b.WriteString("\n\n")
 
-	// Prepare content for viewport
+	// Prepare content for viewport with intelligent wrapping
 	content := strings.TrimSpace(m.content.String()) // Clean up any extra whitespace
 	if m.err != nil {
 		errorStyle := lipgloss.NewStyle().
@@ -162,13 +178,14 @@ func (m StreamingModel) View() string {
 		content = m.spinner.View() + " Generating..."
 		m.viewport.SetContent(content)
 	} else if m.showSpinner && !m.isComplete {
-		styledContent := m.styleMarkdownContent(content)
-		displayContent := styledContent + " " + m.spinner.View()
+		// Apply wrapping and styling to streaming content
+		wrappedContent := m.wrapContentForDisplay(content, m.viewport.Width)
+		displayContent := wrappedContent + " " + m.spinner.View()
 		m.viewport.SetContent(displayContent)
 	} else {
-		// Final content - apply styling
-		styledContent := m.styleMarkdownContent(content)
-		m.viewport.SetContent(styledContent)
+		// Final content - apply wrapping and styling
+		wrappedContent := m.wrapContentForDisplay(content, m.viewport.Width)
+		m.viewport.SetContent(wrappedContent)
 	}
 
 	// Render the viewport
@@ -188,6 +205,246 @@ func (m StreamingModel) View() string {
 	}
 
 	return b.String()
+}
+
+// wrapContentForDisplay wraps content with intelligent text wrapping and markdown preservation
+func (m *StreamingModel) wrapContentForDisplay(content string, width int) string {
+	// Apply intelligent text wrapping while preserving markdown
+	wrappedContent := m.wrapTextWithMarkdown(content, width)
+
+	// Apply styling to the wrapped content
+	return m.styleMarkdownContent(wrappedContent)
+}
+
+// wrapTextWithMarkdown wraps text while preserving markdown formatting (streaming version)
+func (m *StreamingModel) wrapTextWithMarkdown(text string, width int) string {
+	// Split by existing newlines first to preserve structure
+	paragraphs := strings.Split(text, "\n")
+	var wrappedParagraphs []string
+
+	for _, paragraph := range paragraphs {
+		// Preserve leading/trailing whitespace for formatting
+		originalParagraph := paragraph
+		trimmedParagraph := strings.TrimSpace(paragraph)
+
+		// Empty lines should be preserved exactly
+		if trimmedParagraph == "" {
+			wrappedParagraphs = append(wrappedParagraphs, originalParagraph)
+			continue
+		}
+
+		// Preserve special formatting lines (headers, bullets, quotes)
+		if m.isSpecialFormattingLine(trimmedParagraph) {
+			// For special lines, only wrap if they're extremely long
+			if len(trimmedParagraph) <= width {
+				wrappedParagraphs = append(wrappedParagraphs, originalParagraph)
+				continue
+			}
+			// For very long special lines, wrap but preserve prefix
+			wrapped := m.wrapSpecialLine(originalParagraph, width)
+			wrappedParagraphs = append(wrappedParagraphs, wrapped)
+			continue
+		}
+
+		// If paragraph fits within width, keep as is
+		if len(trimmedParagraph) <= width {
+			wrappedParagraphs = append(wrappedParagraphs, originalParagraph)
+			continue
+		}
+
+		// Wrap long paragraphs with markdown awareness
+		wrapped := m.wrapParagraphWithMarkdown(originalParagraph, width)
+		wrappedParagraphs = append(wrappedParagraphs, wrapped)
+	}
+
+	return strings.Join(wrappedParagraphs, "\n")
+}
+
+// isSpecialFormattingLine checks if a line has special markdown formatting (streaming version)
+func (m *StreamingModel) isSpecialFormattingLine(line string) bool {
+	trimmed := strings.TrimSpace(line)
+
+	// Headers
+	if strings.HasPrefix(trimmed, "#") {
+		return true
+	}
+
+	// Bullet points
+	if strings.HasPrefix(trimmed, "- ") || strings.HasPrefix(trimmed, "* ") || strings.HasPrefix(trimmed, "• ") {
+		return true
+	}
+
+	// Quotes
+	if strings.HasPrefix(trimmed, "> ") {
+		return true
+	}
+
+	// Numbered lists
+	if len(trimmed) > 2 && trimmed[1] == '.' && trimmed[0] >= '0' && trimmed[0] <= '9' {
+		return true
+	}
+
+	return false
+}
+
+// wrapSpecialLine wraps special formatting lines while preserving their prefix (streaming version)
+func (m *StreamingModel) wrapSpecialLine(line string, width int) string {
+	trimmed := strings.TrimSpace(line)
+
+	// Extract prefix and content
+	var prefix, content string
+
+	if strings.HasPrefix(trimmed, "### ") {
+		prefix = "### "
+		content = strings.TrimPrefix(trimmed, "### ")
+	} else if strings.HasPrefix(trimmed, "## ") {
+		prefix = "## "
+		content = strings.TrimPrefix(trimmed, "## ")
+	} else if strings.HasPrefix(trimmed, "# ") {
+		prefix = "# "
+		content = strings.TrimPrefix(trimmed, "# ")
+	} else if strings.HasPrefix(trimmed, "- ") {
+		prefix = "- "
+		content = strings.TrimPrefix(trimmed, "- ")
+	} else if strings.HasPrefix(trimmed, "* ") {
+		prefix = "* "
+		content = strings.TrimPrefix(trimmed, "* ")
+	} else if strings.HasPrefix(trimmed, "• ") {
+		prefix = "• "
+		content = strings.TrimPrefix(trimmed, "• ")
+	} else if strings.HasPrefix(trimmed, "> ") {
+		prefix = "> "
+		content = strings.TrimPrefix(trimmed, "> ")
+	} else {
+		// Fallback for other special lines
+		return line
+	}
+
+	// Calculate available width for content
+	prefixWidth := len(prefix)
+	contentWidth := width - prefixWidth
+
+	if contentWidth < 10 {
+		// If not enough space, return as is
+		return line
+	}
+
+	// Wrap the content part
+	wrappedContent := m.wrapParagraphWithMarkdown(content, contentWidth)
+
+	// Add prefix to each line
+	lines := strings.Split(wrappedContent, "\n")
+	for i, contentLine := range lines {
+		if i == 0 {
+			lines[i] = prefix + contentLine
+		} else {
+			// Indent continuation lines
+			lines[i] = strings.Repeat(" ", prefixWidth) + contentLine
+		}
+	}
+
+	return strings.Join(lines, "\n")
+}
+
+// wrapParagraphWithMarkdown wraps a paragraph while preserving inline markdown (streaming version)
+func (m *StreamingModel) wrapParagraphWithMarkdown(paragraph string, width int) string {
+	// Split into words while preserving markdown tokens
+	words := m.splitWordsWithMarkdown(paragraph)
+	if len(words) == 0 {
+		return paragraph
+	}
+
+	var lines []string
+	var currentLine strings.Builder
+
+	for _, word := range words {
+		// Calculate visual width (important for styled text)
+		currentLineWidth := len(currentLine.String())
+		wordWidth := len(word)
+
+		// If adding this word would exceed width, start new line
+		if currentLine.Len() > 0 && currentLineWidth+1+wordWidth > width {
+			lines = append(lines, currentLine.String())
+			currentLine.Reset()
+		}
+
+		if currentLine.Len() > 0 {
+			currentLine.WriteString(" ")
+		}
+		currentLine.WriteString(word)
+	}
+
+	// Add the last line if it has content
+	if currentLine.Len() > 0 {
+		lines = append(lines, currentLine.String())
+	}
+
+	return strings.Join(lines, "\n")
+}
+
+// splitWordsWithMarkdown splits text into words while keeping markdown tokens intact (streaming version)
+func (m *StreamingModel) splitWordsWithMarkdown(text string) []string {
+	// This function ensures that markdown tokens like **bold** or `code`
+	// are not split across lines
+
+	var words []string
+	var currentWord strings.Builder
+	inMarkdown := false
+	markdownChar := byte(0)
+
+	for i := 0; i < len(text); i++ {
+		char := text[i]
+
+		// Handle markdown delimiters
+		if !inMarkdown && (char == '*' || char == '`') {
+			// Check for double asterisk
+			if char == '*' && i+1 < len(text) && text[i+1] == '*' {
+				inMarkdown = true
+				markdownChar = '*'
+				currentWord.WriteByte(char)
+				i++ // Skip next asterisk
+				currentWord.WriteByte(text[i])
+				continue
+			} else if char == '`' {
+				inMarkdown = true
+				markdownChar = '`'
+				currentWord.WriteByte(char)
+				continue
+			}
+		} else if inMarkdown {
+			currentWord.WriteByte(char)
+			// Check for end of markdown
+			if markdownChar == '*' && char == '*' && i+1 < len(text) && text[i+1] == '*' {
+				i++ // Skip next asterisk
+				currentWord.WriteByte(text[i])
+				inMarkdown = false
+				markdownChar = 0
+				continue
+			} else if markdownChar == '`' && char == '`' {
+				inMarkdown = false
+				markdownChar = 0
+				continue
+			}
+			continue
+		}
+
+		// Handle regular characters
+		if char == ' ' || char == '\t' {
+			if currentWord.Len() > 0 {
+				words = append(words, currentWord.String())
+				currentWord.Reset()
+			}
+		} else {
+			currentWord.WriteByte(char)
+		}
+	}
+
+	// Add the last word if it has content
+	if currentWord.Len() > 0 {
+		words = append(words, currentWord.String())
+	}
+
+	return words
 }
 
 // styleMarkdownContent applies styling to markdown-like content
@@ -612,6 +869,237 @@ func styleLineStatic(line string) string {
 	return line
 }
 
+// wrapTextWithMarkdownStatic wraps text while preserving markdown formatting (static version)
+func wrapTextWithMarkdownStatic(text string, width int) string {
+	// Split by existing newlines first to preserve structure
+	paragraphs := strings.Split(text, "\n")
+	var wrappedParagraphs []string
+
+	for _, paragraph := range paragraphs {
+		// Preserve leading/trailing whitespace for formatting
+		originalParagraph := paragraph
+		trimmedParagraph := strings.TrimSpace(paragraph)
+
+		// Empty lines should be preserved exactly
+		if trimmedParagraph == "" {
+			wrappedParagraphs = append(wrappedParagraphs, originalParagraph)
+			continue
+		}
+
+		// Preserve special formatting lines (headers, bullets, quotes)
+		if isSpecialFormattingLineStatic(trimmedParagraph) {
+			// For special lines, only wrap if they're extremely long
+			if len(trimmedParagraph) <= width {
+				wrappedParagraphs = append(wrappedParagraphs, originalParagraph)
+				continue
+			}
+			// For very long special lines, wrap but preserve prefix
+			wrapped := wrapSpecialLineStatic(originalParagraph, width)
+			wrappedParagraphs = append(wrappedParagraphs, wrapped)
+			continue
+		}
+
+		// If paragraph fits within width, keep as is
+		if len(trimmedParagraph) <= width {
+			wrappedParagraphs = append(wrappedParagraphs, originalParagraph)
+			continue
+		}
+
+		// Wrap long paragraphs with markdown awareness
+		wrapped := wrapParagraphWithMarkdownStatic(originalParagraph, width)
+		wrappedParagraphs = append(wrappedParagraphs, wrapped)
+	}
+
+	return strings.Join(wrappedParagraphs, "\n")
+}
+
+// isSpecialFormattingLineStatic checks if a line has special markdown formatting (static version)
+func isSpecialFormattingLineStatic(line string) bool {
+	trimmed := strings.TrimSpace(line)
+
+	// Headers
+	if strings.HasPrefix(trimmed, "#") {
+		return true
+	}
+
+	// Bullet points
+	if strings.HasPrefix(trimmed, "- ") || strings.HasPrefix(trimmed, "* ") || strings.HasPrefix(trimmed, "• ") {
+		return true
+	}
+
+	// Quotes
+	if strings.HasPrefix(trimmed, "> ") {
+		return true
+	}
+
+	// Numbered lists
+	if len(trimmed) > 2 && trimmed[1] == '.' && trimmed[0] >= '0' && trimmed[0] <= '9' {
+		return true
+	}
+
+	return false
+}
+
+// wrapSpecialLineStatic wraps special formatting lines while preserving their prefix (static version)
+func wrapSpecialLineStatic(line string, width int) string {
+	trimmed := strings.TrimSpace(line)
+
+	// Extract prefix and content
+	var prefix, content string
+
+	if strings.HasPrefix(trimmed, "### ") {
+		prefix = "### "
+		content = strings.TrimPrefix(trimmed, "### ")
+	} else if strings.HasPrefix(trimmed, "## ") {
+		prefix = "## "
+		content = strings.TrimPrefix(trimmed, "## ")
+	} else if strings.HasPrefix(trimmed, "# ") {
+		prefix = "# "
+		content = strings.TrimPrefix(trimmed, "# ")
+	} else if strings.HasPrefix(trimmed, "- ") {
+		prefix = "- "
+		content = strings.TrimPrefix(trimmed, "- ")
+	} else if strings.HasPrefix(trimmed, "* ") {
+		prefix = "* "
+		content = strings.TrimPrefix(trimmed, "* ")
+	} else if strings.HasPrefix(trimmed, "• ") {
+		prefix = "• "
+		content = strings.TrimPrefix(trimmed, "• ")
+	} else if strings.HasPrefix(trimmed, "> ") {
+		prefix = "> "
+		content = strings.TrimPrefix(trimmed, "> ")
+	} else {
+		// Fallback for other special lines
+		return line
+	}
+
+	// Calculate available width for content
+	prefixWidth := len(prefix)
+	contentWidth := width - prefixWidth
+
+	if contentWidth < 10 {
+		// If not enough space, return as is
+		return line
+	}
+
+	// Wrap the content part
+	wrappedContent := wrapParagraphWithMarkdownStatic(content, contentWidth)
+
+	// Add prefix to each line
+	lines := strings.Split(wrappedContent, "\n")
+	for i, contentLine := range lines {
+		if i == 0 {
+			lines[i] = prefix + contentLine
+		} else {
+			// Indent continuation lines
+			lines[i] = strings.Repeat(" ", prefixWidth) + contentLine
+		}
+	}
+
+	return strings.Join(lines, "\n")
+}
+
+// wrapParagraphWithMarkdownStatic wraps a paragraph while preserving inline markdown (static version)
+func wrapParagraphWithMarkdownStatic(paragraph string, width int) string {
+	// Split into words while preserving markdown tokens
+	words := splitWordsWithMarkdownStatic(paragraph)
+	if len(words) == 0 {
+		return paragraph
+	}
+
+	var lines []string
+	var currentLine strings.Builder
+
+	for _, word := range words {
+		// Calculate visual width (important for styled text)
+		currentLineWidth := len(currentLine.String())
+		wordWidth := len(word)
+
+		// If adding this word would exceed width, start new line
+		if currentLine.Len() > 0 && currentLineWidth+1+wordWidth > width {
+			lines = append(lines, currentLine.String())
+			currentLine.Reset()
+		}
+
+		if currentLine.Len() > 0 {
+			currentLine.WriteString(" ")
+		}
+		currentLine.WriteString(word)
+	}
+
+	// Add the last line if it has content
+	if currentLine.Len() > 0 {
+		lines = append(lines, currentLine.String())
+	}
+
+	return strings.Join(lines, "\n")
+}
+
+// splitWordsWithMarkdownStatic splits text into words while keeping markdown tokens intact (static version)
+func splitWordsWithMarkdownStatic(text string) []string {
+	// This function ensures that markdown tokens like **bold** or `code`
+	// are not split across lines
+
+	var words []string
+	var currentWord strings.Builder
+	inMarkdown := false
+	markdownChar := byte(0)
+
+	for i := 0; i < len(text); i++ {
+		char := text[i]
+
+		// Handle markdown delimiters
+		if !inMarkdown && (char == '*' || char == '`') {
+			// Check for double asterisk
+			if char == '*' && i+1 < len(text) && text[i+1] == '*' {
+				inMarkdown = true
+				markdownChar = '*'
+				currentWord.WriteByte(char)
+				i++ // Skip next asterisk
+				currentWord.WriteByte(text[i])
+				continue
+			} else if char == '`' {
+				inMarkdown = true
+				markdownChar = '`'
+				currentWord.WriteByte(char)
+				continue
+			}
+		} else if inMarkdown {
+			currentWord.WriteByte(char)
+			// Check for end of markdown
+			if markdownChar == '*' && char == '*' && i+1 < len(text) && text[i+1] == '*' {
+				i++ // Skip next asterisk
+				currentWord.WriteByte(text[i])
+				inMarkdown = false
+				markdownChar = 0
+				continue
+			} else if markdownChar == '`' && char == '`' {
+				inMarkdown = false
+				markdownChar = 0
+				continue
+			}
+			continue
+		}
+
+		// Handle regular characters
+		if char == ' ' || char == '\t' {
+			if currentWord.Len() > 0 {
+				words = append(words, currentWord.String())
+				currentWord.Reset()
+			}
+		} else {
+			currentWord.WriteByte(char)
+		}
+	}
+
+	// Add the last word if it has content
+	if currentWord.Len() > 0 {
+		words = append(words, currentWord.String())
+	}
+
+	return words
+}
+
 // ScrollableMessageModel is a model for displaying a static message in a scrollable viewport
 type ScrollableMessageModel struct {
 	viewport viewport.Model
@@ -619,10 +1107,13 @@ type ScrollableMessageModel struct {
 	width    int
 }
 
-// NewScrollableMessageModel creates a new message model that shows full content
+// NewScrollableMessageModel creates a new message model that shows full content with intelligent wrapping
 func NewScrollableMessageModel(message string, width int) ScrollableMessageModel {
+	// Calculate optimal viewport dimensions for full terminal utilization
+	viewportWidth := max(width-6, 40) // Account for borders, padding, margins
+
 	// Create viewport to display full content
-	vp := viewport.New(width-4, 5) // Start small, will be resized, less padding for more width
+	vp := viewport.New(viewportWidth, 5) // Start small, will be resized
 	vp.Style = lipgloss.NewStyle().
 		Border(lipgloss.RoundedBorder()).
 		BorderForeground(lipgloss.Color("240")).
@@ -631,13 +1122,14 @@ func NewScrollableMessageModel(message string, width int) ScrollableMessageModel
 	// Disable scrolling - we want to show full content
 	vp.MouseWheelEnabled = false
 
-	// Set the content with styling
+	// Apply intelligent text wrapping and styling
 	cleanMessage := strings.TrimSpace(message)
-	styledMessage := styleMarkdownContentStatic(cleanMessage)
+	wrappedMessage := wrapTextWithMarkdownStatic(cleanMessage, viewportWidth)
+	styledMessage := styleMarkdownContentStatic(wrappedMessage)
 	vp.SetContent(styledMessage)
 
-	// Calculate optimal height to show all content
-	lines := strings.Split(strings.TrimSpace(message), "\n")
+	// Calculate optimal height to show all wrapped content
+	lines := strings.Split(styledMessage, "\n")
 	optimalHeight := max(len(lines)+4, 8) // +4 for padding and borders
 	if optimalHeight > 100 {
 		optimalHeight = 100 // Cap at reasonable maximum
@@ -662,12 +1154,21 @@ func (m *ScrollableMessageModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	switch msg := msg.(type) {
 	case tea.WindowSizeMsg:
-		// Update viewport size when window changes
-		m.viewport.Width = msg.Width - 4
+		// Update model width and recalculate viewport dimensions
 		m.width = msg.Width
 
-		// Recalculate height based on content and terminal size
-		lines := strings.Split(strings.TrimSpace(m.message), "\n")
+		// Calculate optimal viewport width for full terminal utilization
+		viewportWidth := max(msg.Width-6, 40) // Account for borders, padding, margins
+		m.viewport.Width = viewportWidth
+
+		// Re-wrap content with new width and update viewport
+		cleanMessage := strings.TrimSpace(m.message)
+		wrappedMessage := wrapTextWithMarkdownStatic(cleanMessage, viewportWidth)
+		styledMessage := styleMarkdownContentStatic(wrappedMessage)
+		m.viewport.SetContent(styledMessage)
+
+		// Recalculate height based on re-wrapped content and terminal size
+		lines := strings.Split(styledMessage, "\n")
 		maxHeight := min(msg.Height-8, 100)   // Allow much larger height
 		optimalHeight := max(len(lines)+4, 8) // +4 for padding and borders
 		if optimalHeight > maxHeight {
@@ -689,14 +1190,14 @@ func (m *ScrollableMessageModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 func (m ScrollableMessageModel) View() string {
 	var b strings.Builder
 
-	// Title
+	// Title with dynamic border width for full terminal utilization
 	titleStyle := lipgloss.NewStyle().
 		Bold(true).
 		Foreground(lipgloss.Color("86")).
 		Border(lipgloss.RoundedBorder()).
 		BorderForeground(lipgloss.Color("86")).
 		Padding(0, 1).
-		Width(m.width - 4)
+		Width(m.width - 2) // Full terminal width minus border chars
 
 	b.WriteString(titleStyle.Render("📄 Commit Message Viewer"))
 	b.WriteString("\n\n")
