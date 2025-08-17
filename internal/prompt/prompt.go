@@ -60,6 +60,8 @@ ANALYSIS OF CHANGES:
 	} else {
 		prompt.WriteString(fmt.Sprintf(`You are an expert Git commit message generator. Generate a %s commit message in %s for the following changes.
 
+CRITICAL INSTRUCTION: You must analyze the actual git diff provided below and create a commit message based on the REAL file changes, function modifications, and code additions/deletions shown. Do not use generic examples or templates.
+
 %s
 
 ANALYSIS OF CHANGES:
@@ -78,7 +80,7 @@ ANALYSIS OF CHANGES:
 	prompt.WriteString(diffContent)
 
 	prompt.WriteString("\n```\n\n")
-	prompt.WriteString(`Generate a complete conventional commit message with proper formatting:
+	prompt.WriteString(`CRITICAL: Analyze the ACTUAL git diff above and generate a commit message based on the REAL changes shown, not generic examples.
 
 IMPORTANT FORMATTING RULES:
 - Subject line (first line): Keep under 72 characters
@@ -95,25 +97,27 @@ MARKDOWN FORMATTING FOR GITHUB:
 - Use > for important notes or quotes
 - Use ### for subsections if needed
 
-STRUCTURE EXAMPLE:
-🎉 feat(scope): short description
+STRUCTURE TEMPLATE (adapt to your actual changes):
+🎉 type(scope): describe the actual change from the diff
 
-Longer explanation of what was changed and why it was necessary.
-This can span multiple paragraphs if needed.
+Explain what was actually changed in the files shown above and why it was
+necessary based on the real diff content.
 
 **Changes made:**
-- **Added** new_function() to handle user authentication
-- **Updated** configuration files for better **performance**
-- **Fixed** critical bug in data_processor.go
+- **Action** actual_file.ext to do something specific
+- **Action** real_function() based on the diff
+- **Action** configuration based on what was actually changed
 
-> **Note:** This change improves security by implementing OAuth2 flow.
+> **Note:** Include relevant context from the actual changes.
 
 **Technical details:**
-- Modified auth/ directory structure
-- Updated dependencies in go.mod
-- Added comprehensive test coverage
+- List actual files that were modified from the diff
+- Mention real functions/variables that were changed
+- Reference actual technical changes shown
 
 Signed-off-by: Name <email>
+
+IMPORTANT: Base your commit message ONLY on the git diff provided above. Do not use generic examples. Analyze the actual file changes, function modifications, and code additions/deletions shown in the diff.
 
 Generate the commit message now:`)
 
@@ -412,36 +416,27 @@ GITMOJI REFERENCE:`, signature) + `
 📦 :package: Dependencies
 🚚 :truck: Move/rename files
 
-EXAMPLES:
-🔧 fix(commit/mod.rs): Update prompt message for generating a new commit message
+EXAMPLE STRUCTURE (adapt to your actual changes):
+🔧 fix(module): describe the actual fix from the diff
 
-The prompt message for generating a new commit message in the CommitCommand module was updated to provide clearer instructions.
+Brief explanation of what was actually changed and why it was necessary
+based on the real changes shown in the git diff above.
 
-Changes made:
-- The prompt message now includes the phrase "Please, Generate a brand new different commit message" to emphasize the need for a new and distinct message.
-- The diff content is joined together to form the prompt message.
+**Changes made:**
+- **Action** actual_file.ext based on the diff content
+- **Action** real_function() according to what was modified
+- **Action** specific_configuration based on actual changes
+
+> **Note:** Include relevant context from the actual changes shown.
+
+**Technical details:**
+- List actual files modified in the diff
+- Mention real functions/variables changed
+- Reference actual technical modifications
 
 Signed-off-by: ` + signature + `
 
-✨ feat(auth): implement OAuth2 authentication system
-
-Add comprehensive OAuth2 authentication flow supporting **Google** and **GitHub** providers. This includes token validation, user profile fetching, and session management.
-
-**Changes made:**
-- **Implemented** OAuth2 flow with Google and GitHub providers
-- **Added** token validation and refresh mechanisms  
-- **Created** user profile fetching and caching
-- **Added** session management with secure storage
-- **Implemented** fallback mechanisms for authentication failures
-
-> **Note:** This improves user experience by eliminating the need to create and remember additional passwords while maintaining security standards.
-
-**Technical details:**
-- Modified auth/ directory structure
-- Updated dependencies in go.mod
-- Added comprehensive test coverage
-
-Signed-off-by: ` + signature + ``
+CRITICAL: Do not copy these examples. Analyze the actual git diff provided above and create a commit message based on the REAL changes shown in the diff content.`
 
 	default:
 		return b.getStyleInstructions(ConventionalStyle)
