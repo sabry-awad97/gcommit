@@ -8,12 +8,49 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 
 	ignore "github.com/sabhiram/go-gitignore"
 )
 
 // Client handles Git operations
 type Client struct{}
+
+// CleanupLockFiles removes stale Git lock files that might cause conflicts
+func (c *Client) CleanupLockFiles() error {
+	repoInfo, err := c.GetRepoInfo()
+	if err != nil {
+		return err
+	}
+
+	gitDir := filepath.Join(repoInfo.Root, ".git")
+
+	// List of common lock files that can be safely removed if stale
+	lockFiles := []string{
+		"HEAD.lock",
+		"index.lock",
+		"AUTO_MERGE.lock",
+		"MERGE_HEAD.lock",
+		"CHERRY_PICK_HEAD.lock",
+		"REVERT_HEAD.lock",
+	}
+
+	for _, lockFile := range lockFiles {
+		lockPath := filepath.Join(gitDir, lockFile)
+		if _, err := os.Stat(lockPath); err == nil {
+			// Check if the lock file is stale (older than 5 minutes)
+			if info, err := os.Stat(lockPath); err == nil {
+				if time.Since(info.ModTime()) > 5*time.Minute {
+					if err := os.Remove(lockPath); err == nil {
+						// Lock file was successfully removed
+					}
+				}
+			}
+		}
+	}
+
+	return nil
+}
 
 // New creates a new Git client
 func New() *Client {
@@ -687,10 +724,17 @@ func (c *Client) canFastForward(sourceBranch, targetBranch string) (bool, error)
 
 // checkMergeConflicts checks for potential merge conflicts
 func (c *Client) checkMergeConflicts(sourceBranch, targetBranch string) (bool, []string, error) {
-	// Create a temporary merge to check for conflicts
-	cmd := exec.Command("git", "merge-tree",
-		fmt.Sprintf("$(git merge-base %s %s)", sourceBranch, targetBranch),
-		sourceBranch, targetBranch)
+	// First, get the merge base
+	mergeBaseCmd := exec.Command("git", "merge-base", sourceBranch, targetBranch)
+	mergeBaseOutput, err := mergeBaseCmd.Output()
+	if err != nil {
+		// If merge-base fails, assume no conflicts for now
+		return false, []string{}, nil
+	}
+	mergeBase := strings.TrimSpace(string(mergeBaseOutput))
+
+	// Create a temporary merge to check for conflicts using the merge base
+	cmd := exec.Command("git", "merge-tree", mergeBase, sourceBranch, targetBranch)
 
 	output, err := cmd.Output()
 	if err != nil {
@@ -805,6 +849,13 @@ func (c *Client) ExecuteMerge(strategy MergeStrategy, sourceBranch, targetBranch
 	}
 
 	return nil
+}
+
+// BranchExists checks if a branch exists without switching to it
+func (c *Client) BranchExists(branchName string) bool {
+	cmd := exec.Command("git", "show-ref", "--verify", "--quiet", fmt.Sprintf("refs/heads/%s", branchName))
+	err := cmd.Run()
+	return err == nil
 }
 
 // SwitchBranch switches to the specified branch

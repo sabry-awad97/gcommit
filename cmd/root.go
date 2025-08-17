@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"strings"
@@ -40,8 +41,8 @@ Features:
 	RunE: runGcommit,
 }
 
-func Execute() error {
-	return rootCmd.Execute()
+func ExecuteWithContext(ctx context.Context) error {
+	return rootCmd.ExecuteContext(ctx)
 }
 
 func init() {
@@ -155,6 +156,11 @@ func runGcommit(cmd *cobra.Command, args []string) error {
 	// Check if we're in a git repository
 	if !gitClient.IsGitRepo() {
 		return fmt.Errorf("not a git repository")
+	}
+
+	// Clean up any stale lock files
+	if err := gitClient.CleanupLockFiles(); err != nil && verbose {
+		uiClient.ShowVerboseInfo(fmt.Sprintf("Lock file cleanup warning: %v", err))
 	}
 
 	// Check if we're on a main branch and offer to create a feature branch
@@ -275,9 +281,11 @@ func runGcommit(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("failed to generate commit message: %w", err)
 	}
 
-	// Show generated message
-	uiClient.ShowSuccess("Generated commit message:")
-	uiClient.ShowCommitMessage(commitMsg)
+	// Show generated message (only if not streaming, as streaming already shows it)
+	if !cfg.EnableStreaming {
+		uiClient.ShowSuccess("Generated commit message:")
+		uiClient.ShowCommitMessage(commitMsg)
+	}
 
 	if verbose {
 		uiClient.ShowVerboseInfo(fmt.Sprintf("Full message: %s", commitMsg))
@@ -318,9 +326,9 @@ func runGcommit(cmd *cobra.Command, args []string) error {
 
 				if !cfg.EnableStreaming {
 					uiClient.HideSpinner()
+					uiClient.ShowSuccess("🔄 Regenerated commit message:")
+					uiClient.ShowCommitMessage(newCommitMsg)
 				}
-				uiClient.ShowSuccess("🔄 Regenerated commit message:")
-				uiClient.ShowCommitMessage(newCommitMsg)
 				commitMsg = newCommitMsg
 				continue // Loop back to review the new message
 			}
@@ -484,16 +492,13 @@ func runGcommit(cmd *cobra.Command, args []string) error {
 	uiClient.ShowSuccess("✨ Successfully committed changes!")
 
 	// Check if we should offer merge options (only if we're on a feature branch)
-	currentBranch, err = gitClient.GetCurrentBranch()
-	if err == nil && !isOnMain {
+	if !isOnMain {
 		// Determine target branch for merge
 		targetBranch := "main"
 		for _, mainBranch := range branchConfig.MainBranches {
-			// Check if this main branch exists
-			if err := gitClient.SwitchBranch(mainBranch); err == nil {
+			// Check if this main branch exists without switching to it
+			if gitClient.BranchExists(mainBranch) {
 				targetBranch = mainBranch
-				// Switch back to current branch
-				gitClient.SwitchBranch(currentBranch)
 				break
 			}
 		}

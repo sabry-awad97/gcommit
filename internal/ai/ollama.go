@@ -273,17 +273,30 @@ func (c *OllamaClient) StreamCommitMessage(prompt string) (<-chan StreamChunk, e
 			Prompt: prompt,
 		}
 
-		ctx := context.Background()
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+
 		var fullResponse strings.Builder
 
 		err := c.client.Generate(ctx, req, func(resp api.GenerateResponse) error {
+			// Check for context cancellation
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			default:
+			}
+
 			if resp.Response != "" {
 				fullResponse.WriteString(resp.Response)
 
-				ch <- StreamChunk{
+				select {
+				case ch <- StreamChunk{
 					Content:    resp.Response,
 					IsComplete: resp.Done,
 					Error:      nil,
+				}:
+				case <-ctx.Done():
+					return ctx.Err()
 				}
 			}
 
@@ -291,10 +304,14 @@ func (c *OllamaClient) StreamCommitMessage(prompt string) (<-chan StreamChunk, e
 		})
 
 		if err != nil {
-			ch <- StreamChunk{
+			select {
+			case ch <- StreamChunk{
 				Content:    "",
 				IsComplete: true,
 				Error:      fmt.Errorf("failed to generate with Ollama: %w", err),
+			}:
+			case <-ctx.Done():
+				// Context cancelled, don't send error
 			}
 		}
 	}()

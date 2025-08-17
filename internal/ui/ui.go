@@ -5,6 +5,7 @@ import (
 	"os"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 
 	"gcommit/internal/ai"
@@ -375,6 +376,7 @@ type Spinner struct {
 	message string
 	active  bool
 	done    chan bool
+	mu      sync.Mutex
 }
 
 // NewSpinner creates a new spinner
@@ -386,6 +388,9 @@ func NewSpinner() *Spinner {
 
 // Start starts the spinner with a message
 func (s *Spinner) Start(message string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
 	if s.active {
 		return
 	}
@@ -398,12 +403,21 @@ func (s *Spinner) Start(message string) {
 
 // Stop stops the spinner
 func (s *Spinner) Stop() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
 	if !s.active {
 		return
 	}
 
 	s.active = false
-	s.done <- true
+
+	// Send done signal in a non-blocking way
+	select {
+	case s.done <- true:
+	default:
+		// Channel might be full or closed, ignore
+	}
 
 	// Clear the spinner line
 	fmt.Print("\r" + strings.Repeat(" ", len(s.message)+10) + "\r")
@@ -422,11 +436,16 @@ func (s *Spinner) spin() {
 		case <-s.done:
 			return
 		case <-ticker.C:
-			if s.active {
+			s.mu.Lock()
+			active := s.active
+			message := s.message
+			s.mu.Unlock()
+
+			if active {
 				frame := frames[i%len(frames)]
 				fmt.Printf("\r%s %s %s",
 					lipgloss.NewStyle().Foreground(primaryColor).Render(frame),
-					s.message,
+					message,
 					lipgloss.NewStyle().Foreground(mutedColor).Render("..."))
 				i++
 			}

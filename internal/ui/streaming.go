@@ -43,7 +43,7 @@ func (m StreamingModel) Init() tea.Cmd {
 }
 
 // Update handles messages for the streaming model
-func (m StreamingModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+func (m *StreamingModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	var cmd tea.Cmd
 
 	switch msg := msg.(type) {
@@ -144,20 +144,38 @@ func (c *Client) StreamCommitMessage(ctx context.Context, provider ai.Provider, 
 
 	model := NewStreamingModel("🤖 Generating Commit Message", getTerminalWidth())
 
-	program := tea.NewProgram(model)
+	program := tea.NewProgram(&model)
 
-	// Start the streaming in a goroutine
+	// Start the streaming in a goroutine with proper cleanup
 	go func() {
-		for chunk := range stream {
-			program.Send(StreamChunkMsg{
-				Content:    chunk.Content,
-				IsComplete: chunk.IsComplete,
-				Error:      chunk.Error,
-			})
+		defer func() {
+			// Ensure we drain the channel to prevent goroutine leaks
+			for range stream {
+				// Drain remaining chunks
+			}
+		}()
 
-			if chunk.IsComplete {
+		for {
+			select {
+			case <-ctx.Done():
 				program.Quit()
-				break
+				return
+			case chunk, ok := <-stream:
+				if !ok {
+					program.Quit()
+					return
+				}
+
+				program.Send(StreamChunkMsg{
+					Content:    chunk.Content,
+					IsComplete: chunk.IsComplete,
+					Error:      chunk.Error,
+				})
+
+				if chunk.IsComplete {
+					program.Quit()
+					return
+				}
 			}
 		}
 	}()
@@ -167,7 +185,7 @@ func (c *Client) StreamCommitMessage(ctx context.Context, provider ai.Provider, 
 		return "", fmt.Errorf("failed to run streaming UI: %w", err)
 	}
 
-	streamingModel, ok := finalModel.(StreamingModel)
+	streamingModel, ok := finalModel.(*StreamingModel)
 	if !ok {
 		return "", fmt.Errorf("unexpected model type")
 	}
@@ -188,20 +206,38 @@ func (c *Client) StreamBranchSuggestions(ctx context.Context, provider ai.Provid
 
 	model := NewStreamingModel("🌿 Generating Branch Suggestions", getTerminalWidth())
 
-	program := tea.NewProgram(model)
+	program := tea.NewProgram(&model)
 
-	// Start the streaming in a goroutine
+	// Start the streaming in a goroutine with proper cleanup
 	go func() {
-		for chunk := range stream {
-			program.Send(StreamChunkMsg{
-				Content:    chunk.Content,
-				IsComplete: chunk.IsComplete,
-				Error:      chunk.Error,
-			})
+		defer func() {
+			// Ensure we drain the channel to prevent goroutine leaks
+			for range stream {
+				// Drain remaining chunks
+			}
+		}()
 
-			if chunk.IsComplete {
+		for {
+			select {
+			case <-ctx.Done():
 				program.Quit()
-				break
+				return
+			case chunk, ok := <-stream:
+				if !ok {
+					program.Quit()
+					return
+				}
+
+				program.Send(StreamChunkMsg{
+					Content:    chunk.Content,
+					IsComplete: chunk.IsComplete,
+					Error:      chunk.Error,
+				})
+
+				if chunk.IsComplete {
+					program.Quit()
+					return
+				}
 			}
 		}
 	}()
@@ -211,7 +247,7 @@ func (c *Client) StreamBranchSuggestions(ctx context.Context, provider ai.Provid
 		return "", fmt.Errorf("failed to run streaming UI: %w", err)
 	}
 
-	streamingModel, ok := finalModel.(StreamingModel)
+	streamingModel, ok := finalModel.(*StreamingModel)
 	if !ok {
 		return "", fmt.Errorf("unexpected model type")
 	}
@@ -232,20 +268,38 @@ func (c *Client) StreamMergeMessage(ctx context.Context, provider ai.Provider, s
 
 	model := NewStreamingModel("🔀 Generating Merge Message", getTerminalWidth())
 
-	program := tea.NewProgram(model)
+	program := tea.NewProgram(&model)
 
-	// Start the streaming in a goroutine
+	// Start the streaming in a goroutine with proper cleanup
 	go func() {
-		for chunk := range stream {
-			program.Send(StreamChunkMsg{
-				Content:    chunk.Content,
-				IsComplete: chunk.IsComplete,
-				Error:      chunk.Error,
-			})
+		defer func() {
+			// Ensure we drain the channel to prevent goroutine leaks
+			for range stream {
+				// Drain remaining chunks
+			}
+		}()
 
-			if chunk.IsComplete {
+		for {
+			select {
+			case <-ctx.Done():
 				program.Quit()
-				break
+				return
+			case chunk, ok := <-stream:
+				if !ok {
+					program.Quit()
+					return
+				}
+
+				program.Send(StreamChunkMsg{
+					Content:    chunk.Content,
+					IsComplete: chunk.IsComplete,
+					Error:      chunk.Error,
+				})
+
+				if chunk.IsComplete {
+					program.Quit()
+					return
+				}
 			}
 		}
 	}()
@@ -255,7 +309,7 @@ func (c *Client) StreamMergeMessage(ctx context.Context, provider ai.Provider, s
 		return "", fmt.Errorf("failed to run streaming UI: %w", err)
 	}
 
-	streamingModel, ok := finalModel.(StreamingModel)
+	streamingModel, ok := finalModel.(*StreamingModel)
 	if !ok {
 		return "", fmt.Errorf("unexpected model type")
 	}
