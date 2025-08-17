@@ -660,6 +660,11 @@ func (c *Client) ShowMainBranchWarning(branchName string) (string, error) {
 
 // ShowBranchSuggestions displays AI-generated branch name suggestions
 func (c *Client) ShowBranchSuggestions(suggestions []ai.BranchSuggestion) (string, bool, error) {
+	return c.showBranchSuggestionsInternal(suggestions)
+}
+
+// showBranchSuggestionsInternal is the internal implementation that can be called recursively
+func (c *Client) showBranchSuggestionsInternal(suggestions []ai.BranchSuggestion) (string, bool, error) {
 	if len(suggestions) == 0 {
 		return "", false, fmt.Errorf("no branch suggestions available")
 	}
@@ -673,8 +678,9 @@ func (c *Client) ShowBranchSuggestions(suggestions []ai.BranchSuggestion) (strin
 		options = append(options, huh.NewOption(label, suggestion.Name))
 	}
 
-	// Add custom option
+	// Add custom and cancel options
 	options = append(options, huh.NewOption("✏️  Enter custom branch name", "custom"))
+	options = append(options, huh.NewOption("❌ Cancel branch creation", "cancel"))
 
 	form := huh.NewForm(
 		huh.NewGroup(
@@ -690,31 +696,70 @@ func (c *Client) ShowBranchSuggestions(suggestions []ai.BranchSuggestion) (strin
 		return "", false, fmt.Errorf("failed to show branch suggestions: %w", err)
 	}
 
-	if selectedBranch == "custom" {
-		// Show custom branch name input
+	switch selectedBranch {
+	case "custom":
+		// Show custom branch name input with option to cancel
+		var customAction string
 		var customBranch string
-		customForm := huh.NewForm(
+
+		// First, ask if they want to enter custom name or go back
+		actionForm := huh.NewForm(
 			huh.NewGroup(
-				huh.NewInput().
-					Title("Enter custom branch name:").
-					Description("Use kebab-case format (e.g., feature/my-feature)").
-					Value(&customBranch).
-					Placeholder("feature/my-awesome-feature"),
+				huh.NewSelect[string]().
+					Title("Custom branch name").
+					Options(
+						huh.NewOption("✏️  Enter custom branch name", "enter"),
+						huh.NewOption("🔙 Back to suggestions", "back"),
+						huh.NewOption("❌ Cancel branch creation", "cancel"),
+					).
+					Value(&customAction),
 			),
 		)
 
-		if err := customForm.Run(); err != nil {
-			return "", false, fmt.Errorf("failed to show custom branch input: %w", err)
+		if err := actionForm.Run(); err != nil {
+			return "", false, fmt.Errorf("failed to show custom action form: %w", err)
 		}
 
-		if strings.TrimSpace(customBranch) == "" {
-			return "", false, fmt.Errorf("branch name cannot be empty")
+		switch customAction {
+		case "enter":
+			// Show input form
+			inputForm := huh.NewForm(
+				huh.NewGroup(
+					huh.NewInput().
+						Title("Enter custom branch name:").
+						Description("Use kebab-case format (e.g., feature/my-feature)").
+						Value(&customBranch).
+						Placeholder("feature/my-awesome-feature"),
+				),
+			)
+
+			if err := inputForm.Run(); err != nil {
+				return "", false, fmt.Errorf("failed to show custom branch input: %w", err)
+			}
+
+			if strings.TrimSpace(customBranch) == "" {
+				return "", false, fmt.Errorf("branch name cannot be empty")
+			}
+
+			return strings.TrimSpace(customBranch), true, nil
+
+		case "back":
+			// Recursively call the function to show suggestions again
+			return c.showBranchSuggestionsInternal(suggestions)
+
+		case "cancel":
+			return "", false, fmt.Errorf("branch creation cancelled")
+
+		default:
+			return "", false, fmt.Errorf("invalid action selected")
 		}
 
-		return strings.TrimSpace(customBranch), true, nil
+	case "cancel":
+		return "", false, fmt.Errorf("branch creation cancelled")
+
+	default:
+		return selectedBranch, false, nil
 	}
-
-	return selectedBranch, false, nil
 }
 
 // ShowBranchCreationSuccess displays success message for branch creation
