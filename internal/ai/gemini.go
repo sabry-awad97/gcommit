@@ -13,6 +13,15 @@ import (
 type Provider interface {
 	GenerateCommitMessage(prompt string) (string, error)
 	GenerateCommitMessageWithContext(prompt string, context CommitContext) (string, error)
+	SuggestBranchNames(commitMessage string, changedFiles []string, currentBranch string) ([]BranchSuggestion, error)
+}
+
+// BranchSuggestion represents a suggested branch name with metadata
+type BranchSuggestion struct {
+	Name        string `json:"name"`
+	Type        string `json:"type"` // feature, bugfix, hotfix, docs, etc.
+	Description string `json:"description"`
+	Confidence  int    `json:"confidence"` // 1-10 confidence score
 }
 
 // CommitContext provides additional context for commit message generation
@@ -144,4 +153,59 @@ func cleanCommitMessage(message string) string {
 	}
 
 	return strings.TrimSpace(message)
+}
+
+// SuggestBranchNames generates intelligent branch name suggestions using Gemini AI
+func (c *GeminiClient) SuggestBranchNames(commitMessage string, changedFiles []string, currentBranch string) ([]BranchSuggestion, error) {
+	prompt := fmt.Sprintf(`You are an expert Git workflow assistant. Analyze the following commit information and suggest 3-5 meaningful branch names.
+
+COMMIT MESSAGE:
+%s
+
+CHANGED FILES:
+%s
+
+CURRENT BRANCH: %s
+
+REQUIREMENTS:
+1. Follow conventional branch naming patterns (feature/, bugfix/, hotfix/, docs/, etc.)
+2. Use kebab-case formatting (lowercase with hyphens)
+3. Keep names concise but descriptive (max 50 characters)
+4. Extract key concepts from commit message and file paths
+5. Assign confidence scores (1-10) based on relevance
+
+RESPONSE FORMAT (JSON):
+{
+  "suggestions": [
+    {
+      "name": "feature/user-authentication",
+      "type": "feature",
+      "description": "Implements user authentication system",
+      "confidence": 9
+    }
+  ]
+}
+
+Generate suggestions now:`, commitMessage, strings.Join(changedFiles, "\n"), currentBranch)
+	ctx := context.Background()
+
+	result, err := c.client.Models.GenerateContent(
+		ctx,
+		"gemini-2.5-flash",
+		genai.Text(prompt),
+		nil,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("failed to generate branch suggestions: %w", err)
+	}
+
+	response := result.Text()
+
+	// Parse JSON response
+	suggestions, err := parseBranchSuggestions(response)
+	if err != nil {
+		return nil, fmt.Errorf("failed to parse branch suggestions: %w", err)
+	}
+
+	return suggestions, nil
 }

@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	ignore "github.com/sabhiram/go-gitignore"
@@ -386,6 +387,22 @@ type FileStatus struct {
 	Path   string
 }
 
+// BranchSuggestion represents a suggested branch name with metadata
+type BranchSuggestion struct {
+	Name        string
+	Type        string // feature, bugfix, hotfix, docs, etc.
+	Description string
+	Confidence  int // 1-10 confidence score
+}
+
+// BranchConfig holds configuration for branch suggestions
+type BranchConfig struct {
+	MainBranches      []string          // main, master, develop, etc.
+	PrefixMappings    map[string]string // commit type -> branch prefix
+	EnableSuggestions bool
+	CustomPrefixes    []string
+}
+
 // GetStatusDisplay returns the display text and color for a git status
 func (fs FileStatus) GetStatusDisplay() (string, string) {
 	switch fs.Status {
@@ -457,4 +474,73 @@ func extractRepoNameFromURL(url string) string {
 
 	// Fallback
 	return filepath.Base(strings.TrimSuffix(url, ".git"))
+}
+
+// IsOnMainBranch checks if the current branch is a main branch
+func (c *Client) IsOnMainBranch(config BranchConfig) (bool, string, error) {
+	currentBranch, err := c.GetCurrentBranch()
+	if err != nil {
+		return false, "", err
+	}
+
+	if slices.Contains(config.MainBranches, currentBranch) {
+		return true, currentBranch, nil
+	}
+
+	return false, currentBranch, nil
+}
+
+// GetDefaultBranchConfig returns default configuration for branch suggestions
+func GetDefaultBranchConfig() BranchConfig {
+	return BranchConfig{
+		MainBranches: []string{"main", "master", "develop", "dev"},
+		PrefixMappings: map[string]string{
+			"feat":     "feature",
+			"feature":  "feature",
+			"fix":      "bugfix",
+			"bugfix":   "bugfix",
+			"hotfix":   "hotfix",
+			"docs":     "docs",
+			"doc":      "docs",
+			"style":    "style",
+			"refactor": "refactor",
+			"test":     "test",
+			"chore":    "chore",
+			"ci":       "ci",
+			"build":    "build",
+		},
+		EnableSuggestions: true,
+		CustomPrefixes:    []string{},
+	}
+}
+
+// CreateBranch creates a new git branch and switches to it
+func (c *Client) CreateBranch(branchName string) error {
+	// Create the branch
+	cmd := exec.Command("git", "checkout", "-b", branchName)
+	if err := cmd.Run(); err != nil {
+		return fmt.Errorf("failed to create branch %s: %w", branchName, err)
+	}
+
+	return nil
+}
+
+// PushBranch pushes the current branch to origin
+func (c *Client) PushBranch(branchName string, setUpstream bool) error {
+	var args []string
+	if setUpstream {
+		args = []string{"push", "-u", "origin", branchName}
+	} else {
+		args = []string{"push", "origin", branchName}
+	}
+
+	cmd := exec.Command("git", args...)
+	cmd.Stdout = os.Stdout
+	cmd.Stderr = os.Stderr
+
+	if err := cmd.Run(); err != nil {
+		return fmt.Errorf("failed to push branch %s: %w", branchName, err)
+	}
+
+	return nil
 }

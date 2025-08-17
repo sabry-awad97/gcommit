@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"gcommit/internal/ai"
 	"gcommit/internal/git"
 
 	"github.com/atotto/clipboard"
@@ -630,6 +631,95 @@ func (c *Client) ShowModelSelection(models []string) (string, error) {
 	}
 
 	return selectedModel, nil
+}
+
+// ShowMainBranchWarning shows a warning when committing to main branch
+func (c *Client) ShowMainBranchWarning(branchName string) (string, error) {
+	var action string
+
+	form := huh.NewForm(
+		huh.NewGroup(
+			huh.NewSelect[string]().
+				Title(fmt.Sprintf("⚠️  You're about to commit directly to '%s' branch", branchName)).
+				Description("It's recommended to create a feature branch for your changes").
+				Options(
+					huh.NewOption("🌿 Create new branch and commit", "create_branch"),
+					huh.NewOption("✅ Continue on "+branchName, "continue"),
+					huh.NewOption("❌ Cancel", "cancel"),
+				).
+				Value(&action),
+		),
+	)
+
+	if err := form.Run(); err != nil {
+		return "", fmt.Errorf("failed to show main branch warning: %w", err)
+	}
+
+	return action, nil
+}
+
+// ShowBranchSuggestions displays AI-generated branch name suggestions
+func (c *Client) ShowBranchSuggestions(suggestions []ai.BranchSuggestion) (string, bool, error) {
+	if len(suggestions) == 0 {
+		return "", false, fmt.Errorf("no branch suggestions available")
+	}
+
+	var selectedBranch string
+
+	// Create options from suggestions
+	options := make([]huh.Option[string], 0, len(suggestions)+1)
+	for _, suggestion := range suggestions {
+		label := fmt.Sprintf("%s (%s) - %s", suggestion.Name, suggestion.Type, suggestion.Description)
+		options = append(options, huh.NewOption(label, suggestion.Name))
+	}
+
+	// Add custom option
+	options = append(options, huh.NewOption("✏️  Enter custom branch name", "custom"))
+
+	form := huh.NewForm(
+		huh.NewGroup(
+			huh.NewSelect[string]().
+				Title("🌿 Choose a branch name for your changes:").
+				Description("AI-generated suggestions based on your commit").
+				Options(options...).
+				Value(&selectedBranch),
+		),
+	)
+
+	if err := form.Run(); err != nil {
+		return "", false, fmt.Errorf("failed to show branch suggestions: %w", err)
+	}
+
+	if selectedBranch == "custom" {
+		// Show custom branch name input
+		var customBranch string
+		customForm := huh.NewForm(
+			huh.NewGroup(
+				huh.NewInput().
+					Title("Enter custom branch name:").
+					Description("Use kebab-case format (e.g., feature/my-feature)").
+					Value(&customBranch).
+					Placeholder("feature/my-awesome-feature"),
+			),
+		)
+
+		if err := customForm.Run(); err != nil {
+			return "", false, fmt.Errorf("failed to show custom branch input: %w", err)
+		}
+
+		if strings.TrimSpace(customBranch) == "" {
+			return "", false, fmt.Errorf("branch name cannot be empty")
+		}
+
+		return strings.TrimSpace(customBranch), true, nil
+	}
+
+	return selectedBranch, false, nil
+}
+
+// ShowBranchCreationSuccess displays success message for branch creation
+func (c *Client) ShowBranchCreationSuccess(branchName string) {
+	c.ShowSuccess(fmt.Sprintf("🌿 Created and switched to branch: %s", branchName))
 }
 
 // ShowHelp displays help information

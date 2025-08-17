@@ -194,3 +194,96 @@ func (c *OllamaClient) ListModels() ([]string, error) {
 
 	return models, nil
 }
+
+// SuggestBranchNames generates intelligent branch name suggestions using Ollama
+func (c *OllamaClient) SuggestBranchNames(commitMessage string, changedFiles []string, currentBranch string) ([]BranchSuggestion, error) {
+	if c.model == "" {
+		return nil, fmt.Errorf("no model selected. Please select a model first")
+	}
+
+	prompt := fmt.Sprintf(`You are an expert Git workflow assistant. Analyze the following commit information and suggest 3-5 meaningful branch names.
+
+COMMIT MESSAGE:
+%s
+
+CHANGED FILES:
+%s
+
+CURRENT BRANCH: %s
+
+REQUIREMENTS:
+1. Follow conventional branch naming patterns (feature/, bugfix/, hotfix/, docs/, etc.)
+2. Use kebab-case formatting (lowercase with hyphens)
+3. Keep names concise but descriptive (max 50 characters)
+4. Extract key concepts from commit message and file paths
+5. Assign confidence scores (1-10) based on relevance
+
+RESPONSE FORMAT (JSON):
+{
+  "suggestions": [
+    {
+      "name": "feature/user-authentication",
+      "type": "feature",
+      "description": "Implements user authentication system",
+      "confidence": 9
+    }
+  ]
+}
+
+Generate suggestions now:`, commitMessage, strings.Join(changedFiles, "\n"), currentBranch)
+
+	request := OllamaRequest{
+		Model:  c.model,
+		Prompt: prompt,
+		Stream: false,
+	}
+
+	jsonData, err := json.Marshal(request)
+	if err != nil {
+		return nil, fmt.Errorf("failed to marshal request: %w", err)
+	}
+
+	resp, err := c.client.Post(
+		c.baseURL+"/api/generate",
+		"application/json",
+		bytes.NewBuffer(jsonData),
+	)
+	if err != nil {
+		if strings.Contains(err.Error(), "context deadline exceeded") {
+			return nil, fmt.Errorf("ollama request timed out after 5 minutes. This can happen with large models or slow hardware. Try:\n  1. Use a smaller/faster model: ollama pull llama3.2:1b\n  2. Ensure Ollama has enough resources\n  3. Check if Ollama is responding: curl %s/api/tags", c.baseURL)
+		}
+		return nil, fmt.Errorf("failed to make request to Ollama: %w", err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		body, _ := io.ReadAll(resp.Body)
+		return nil, fmt.Errorf("ollama API error (status %d): %s", resp.StatusCode, string(body))
+	}
+
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return nil, fmt.Errorf("failed to read response: %w", err)
+	}
+
+	var response OllamaResponse
+	if err := json.Unmarshal(body, &response); err != nil {
+		return nil, fmt.Errorf("failed to unmarshal response: %w", err)
+	}
+
+	if response.Error != "" {
+		return nil, fmt.Errorf("ollama error: %s", response.Error)
+	}
+
+	if response.Response == "" {
+		return nil, fmt.Errorf("empty branch suggestions generated")
+	}
+
+	// Parse JSON response
+	suggestions, err := parseBranchSuggestions(response.Response)
+	if err != nil {
+		return nil, fmt.Errorf("failed to parse branch suggestions: %w", err)
+	}
+
+	return suggestions, nil
+}
