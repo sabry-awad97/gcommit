@@ -76,6 +76,11 @@ func runGcommit(cmd *cobra.Command, args []string) error {
 		// Show interactive provider selection
 		selectedProvider, err := showProviderSelection(configManager, uiClient)
 		if err != nil {
+			// Check if user cancelled the operation
+			if strings.Contains(err.Error(), "operation cancelled by user") {
+				uiClient.ShowInfo("Operation cancelled by user.")
+				return nil
+			}
 			return fmt.Errorf("failed to select AI provider: %w", err)
 		}
 		provider = selectedProvider
@@ -299,8 +304,14 @@ func runGcommit(cmd *cobra.Command, args []string) error {
 	// Interactive mode - let user review/edit with regeneration loop
 	if interactive {
 		for {
-			finalMsg, action, shouldCommit, err := uiClient.ReviewCommitMessage(commitMsg)
+			// Skip preview if streaming was used (message already shown)
+			finalMsg, action, shouldCommit, err := uiClient.ReviewCommitMessageWithOptions(commitMsg, cfg.EnableStreaming)
 			if err != nil {
+				// Check if user cancelled the operation
+				if strings.Contains(err.Error(), "operation cancelled by user") {
+					uiClient.ShowInfo("Operation cancelled by user.")
+					return nil
+				}
 				return fmt.Errorf("failed to review commit message: %w", err)
 			}
 

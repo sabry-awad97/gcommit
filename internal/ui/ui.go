@@ -12,6 +12,7 @@ import (
 	"gcommit/internal/git"
 
 	"github.com/atotto/clipboard"
+	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/huh"
 	"github.com/charmbracelet/lipgloss"
 	"github.com/mattn/go-runewidth"
@@ -266,9 +267,75 @@ func (c *Client) HideSpinner() {
 	c.spinner.Stop()
 }
 
+// ShowCommitMessageForReview displays the commit message in a scrollable format for review
+func (c *Client) ShowCommitMessageForReview(message string) {
+	lines := strings.Split(message, "\n")
+
+	// If message is short, just display it normally
+	if len(lines) <= 15 {
+		messageStyle := lipgloss.NewStyle().
+			Border(lipgloss.RoundedBorder()).
+			BorderForeground(primaryColor).
+			Padding(1).
+			Width(getTerminalWidth() - 4)
+
+		fmt.Print("\n")
+		fmt.Println(messageStyle.Render(message))
+		fmt.Print("\n")
+		return
+	}
+
+	// For long messages, show a scrollable preview with instructions
+	previewLines := 12
+	preview := strings.Join(lines[:previewLines], "\n")
+
+	messageStyle := lipgloss.NewStyle().
+		Border(lipgloss.RoundedBorder()).
+		BorderForeground(primaryColor).
+		Padding(1).
+		Width(getTerminalWidth() - 4)
+
+	helpStyle := lipgloss.NewStyle().
+		Foreground(mutedColor).
+		Italic(true).
+		Border(lipgloss.NormalBorder(), true, false, false, false).
+		BorderForeground(mutedColor).
+		Padding(0, 1)
+
+	fmt.Print("\n")
+	fmt.Println(messageStyle.Render(preview))
+	fmt.Println(helpStyle.Render(fmt.Sprintf("📄 Showing first %d lines of %d total lines. Use 'Edit message' to view/modify the full content.", previewLines, len(lines))))
+	fmt.Print("\n")
+}
+
+// ShowScrollableMessage displays a message in a scrollable viewport
+func (c *Client) ShowScrollableMessage(message string) error {
+	// Use the streaming UI to show the message in a scrollable format
+	model := NewScrollableMessageModel(message, getTerminalWidth())
+
+	program := tea.NewProgram(&model)
+
+	_, err := program.Run()
+	if err != nil {
+		return fmt.Errorf("failed to run scrollable message viewer: %w", err)
+	}
+
+	return nil
+}
+
 // ReviewCommitMessage allows the user to review and potentially edit the commit message
 func (c *Client) ReviewCommitMessage(message string) (string, string, bool, error) {
+	return c.ReviewCommitMessageWithOptions(message, false)
+}
+
+// ReviewCommitMessageWithOptions allows the user to review and potentially edit the commit message
+func (c *Client) ReviewCommitMessageWithOptions(message string, skipPreview bool) (string, string, bool, error) {
 	c.HideSpinner()
+
+	// Show the commit message preview only if not skipping (e.g., when streaming wasn't used)
+	if !skipPreview {
+		c.ShowCommitMessageForReview(message)
+	}
 
 	var action string
 	var editedMessage string
@@ -277,8 +344,10 @@ func (c *Client) ReviewCommitMessage(message string) (string, string, bool, erro
 		huh.NewGroup(
 			huh.NewSelect[string]().
 				Title("What would you like to do with this commit message?").
+				Description("💡 Choose 'View full message' to scroll through long content").
 				Options(
 					huh.NewOption("✅ Use as-is", "use"),
+					huh.NewOption("👁️  View full message", "view"),
 					huh.NewOption("✏️  Edit message", "edit"),
 					huh.NewOption("📋 Copy to clipboard", "copy"),
 					huh.NewOption("🔄 Regenerate", "regenerate"),
@@ -295,17 +364,31 @@ func (c *Client) ReviewCommitMessage(message string) (string, string, bool, erro
 	switch action {
 	case "use":
 		return message, "", true, nil
+	case "view":
+		// Show the full message in a scrollable viewer
+		if err := c.ShowScrollableMessage(message); err != nil {
+			c.ShowError(fmt.Sprintf("Failed to show message viewer: %v", err))
+		}
+		// After viewing, return to the review menu (skip preview since we just viewed it)
+		return c.ReviewCommitMessageWithOptions(message, true)
 	case "edit":
+		// For long messages, use a textarea instead of single-line text input
 		editForm := huh.NewForm(
 			huh.NewGroup(
 				huh.NewText().
 					Title("Edit your commit message:").
+					Description("💡 Tip: Use Ctrl+C to cancel, Enter to confirm").
 					Value(&editedMessage).
-					Placeholder(message),
+					Placeholder(message).
+					CharLimit(2000), // Allow longer commit messages
 			),
 		)
 
 		if err := editForm.Run(); err != nil {
+			// Check if user cancelled the operation
+			if err.Error() == "user aborted" || err.Error() == "interrupt" {
+				return "", "", false, fmt.Errorf("operation cancelled by user")
+			}
 			return "", "", false, fmt.Errorf("failed to show edit form: %w", err)
 		}
 
@@ -319,13 +402,13 @@ func (c *Client) ReviewCommitMessage(message string) (string, string, bool, erro
 		if err := c.CopyToClipboard(message); err != nil {
 			c.ShowError(fmt.Sprintf("Failed to copy to clipboard: %v", err))
 			// Continue with the review flow after error
-			return c.ReviewCommitMessage(message)
+			return c.ReviewCommitMessageWithOptions(message, true)
 		}
 
 		c.ShowClipboardSuccess()
 
 		// After copying, continue with the review flow
-		return c.ReviewCommitMessage(message)
+		return c.ReviewCommitMessageWithOptions(message, true)
 	case "regenerate":
 		return "", "regenerate", false, nil
 	case "cancel":
@@ -365,6 +448,10 @@ func (c *Client) ConfirmAction(message string) (bool, error) {
 	)
 
 	if err := form.Run(); err != nil {
+		// Check if user cancelled the operation
+		if err.Error() == "user aborted" || err.Error() == "interrupt" {
+			return false, fmt.Errorf("operation cancelled by user")
+		}
 		return false, fmt.Errorf("failed to show confirmation: %w", err)
 	}
 
@@ -477,6 +564,10 @@ func (c *Client) ShowFileSelection(fileStatuses []git.FileStatus) ([]string, boo
 	)
 
 	if err := actionForm.Run(); err != nil {
+		// Check if user cancelled the operation
+		if err.Error() == "user aborted" || err.Error() == "interrupt" {
+			return nil, false, fmt.Errorf("operation cancelled by user")
+		}
 		return nil, false, fmt.Errorf("failed to show action form: %w", err)
 	}
 
@@ -528,6 +619,10 @@ func (c *Client) ShowFileSelection(fileStatuses []git.FileStatus) ([]string, boo
 		)
 
 		if err := selectForm.Run(); err != nil {
+			// Check if user cancelled the operation
+			if err.Error() == "user aborted" || err.Error() == "interrupt" {
+				return nil, false, fmt.Errorf("operation cancelled by user")
+			}
 			return nil, false, fmt.Errorf("failed to show file selection: %w", err)
 		}
 
@@ -615,6 +710,10 @@ func (c *Client) ShowProviderSelection(providers []ProviderInfo) (string, error)
 	)
 
 	if err := form.Run(); err != nil {
+		// Check if user cancelled the operation
+		if err.Error() == "user aborted" || err.Error() == "interrupt" {
+			return "", fmt.Errorf("operation cancelled by user")
+		}
 		return "", fmt.Errorf("failed to show provider selection: %w", err)
 	}
 
@@ -646,6 +745,10 @@ func (c *Client) ShowModelSelection(models []string) (string, error) {
 	)
 
 	if err := form.Run(); err != nil {
+		// Check if user cancelled the operation
+		if err.Error() == "user aborted" || err.Error() == "interrupt" {
+			return "", fmt.Errorf("operation cancelled by user")
+		}
 		return "", fmt.Errorf("failed to show model selection: %w", err)
 	}
 
@@ -671,6 +774,10 @@ func (c *Client) ShowMainBranchWarning(branchName string) (string, error) {
 	)
 
 	if err := form.Run(); err != nil {
+		// Check if user cancelled the operation
+		if err.Error() == "user aborted" || err.Error() == "interrupt" {
+			return "", fmt.Errorf("operation cancelled by user")
+		}
 		return "", fmt.Errorf("failed to show main branch warning: %w", err)
 	}
 
@@ -712,6 +819,10 @@ func (c *Client) showBranchSuggestionsInternal(suggestions []ai.BranchSuggestion
 	)
 
 	if err := form.Run(); err != nil {
+		// Check if user cancelled the operation
+		if err.Error() == "user aborted" || err.Error() == "interrupt" {
+			return "", false, fmt.Errorf("operation cancelled by user")
+		}
 		return "", false, fmt.Errorf("failed to show branch suggestions: %w", err)
 	}
 
@@ -736,6 +847,10 @@ func (c *Client) showBranchSuggestionsInternal(suggestions []ai.BranchSuggestion
 		)
 
 		if err := actionForm.Run(); err != nil {
+			// Check if user cancelled the operation
+			if err.Error() == "user aborted" || err.Error() == "interrupt" {
+				return "", false, fmt.Errorf("operation cancelled by user")
+			}
 			return "", false, fmt.Errorf("failed to show custom action form: %w", err)
 		}
 
@@ -753,6 +868,10 @@ func (c *Client) showBranchSuggestionsInternal(suggestions []ai.BranchSuggestion
 			)
 
 			if err := inputForm.Run(); err != nil {
+				// Check if user cancelled the operation
+				if err.Error() == "user aborted" || err.Error() == "interrupt" {
+					return "", false, fmt.Errorf("operation cancelled by user")
+				}
 				return "", false, fmt.Errorf("failed to show custom branch input: %w", err)
 			}
 
@@ -821,6 +940,10 @@ func (c *Client) ShowMergePrompt(mergeInfo *git.MergeInfo) (string, error) {
 	)
 
 	if err := form.Run(); err != nil {
+		// Check if user cancelled the operation
+		if err.Error() == "user aborted" || err.Error() == "interrupt" {
+			return "", fmt.Errorf("operation cancelled by user")
+		}
 		return "", fmt.Errorf("failed to show merge prompt: %w", err)
 	}
 
@@ -858,6 +981,10 @@ func (c *Client) ShowMergeStrategySelection(options []git.MergeOption) (git.Merg
 	)
 
 	if err := form.Run(); err != nil {
+		// Check if user cancelled the operation
+		if err.Error() == "user aborted" || err.Error() == "interrupt" {
+			return "", fmt.Errorf("operation cancelled by user")
+		}
 		return "", fmt.Errorf("failed to show merge strategy selection: %w", err)
 	}
 
@@ -944,6 +1071,10 @@ func (c *Client) ShowMergeConflicts(conflictFiles []string) (string, error) {
 	)
 
 	if err := form.Run(); err != nil {
+		// Check if user cancelled the operation
+		if err.Error() == "user aborted" || err.Error() == "interrupt" {
+			return "", fmt.Errorf("operation cancelled by user")
+		}
 		return "", fmt.Errorf("failed to show merge conflicts: %w", err)
 	}
 
@@ -971,6 +1102,10 @@ func (c *Client) ShowPostMergeActions(sourceBranch, targetBranch string) ([]stri
 	)
 
 	if err := form.Run(); err != nil {
+		// Check if user cancelled the operation
+		if err.Error() == "user aborted" || err.Error() == "interrupt" {
+			return nil, fmt.Errorf("operation cancelled by user")
+		}
 		return nil, fmt.Errorf("failed to show post-merge actions: %w", err)
 	}
 

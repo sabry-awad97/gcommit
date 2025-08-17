@@ -41,16 +41,22 @@ func (c *OllamaClient) GenerateCommitMessage(prompt string) (string, error) {
 		return "", fmt.Errorf("no model selected. Please select a model first")
 	}
 
+	// Disable thinking for cleaner commit messages
+	thinkValue := &api.ThinkValue{Value: false}
+
 	req := &api.GenerateRequest{
 		Model:  c.model,
 		Prompt: prompt,
+		Think:  thinkValue,
 	}
 
 	ctx := context.Background()
 	var fullResponse strings.Builder
 
 	err := c.client.Generate(ctx, req, func(resp api.GenerateResponse) error {
-		fullResponse.WriteString(resp.Response)
+		if resp.Response != "" {
+			fullResponse.WriteString(resp.Response)
+		}
 		return nil
 	})
 
@@ -63,10 +69,7 @@ func (c *OllamaClient) GenerateCommitMessage(prompt string) (string, error) {
 		return "", fmt.Errorf("empty commit message generated")
 	}
 
-	// Clean up the commit message
-	commitMessage := cleanCommitMessage(result)
-
-	return commitMessage, nil
+	return result, nil
 }
 
 // GenerateCommitMessageWithContext generates a commit message with additional context
@@ -268,9 +271,13 @@ func (c *OllamaClient) StreamCommitMessage(prompt string) (<-chan StreamChunk, e
 		defer close(ch)
 
 		// Use official Ollama API for streaming
+		// Disable thinking for cleaner commit messages
+		thinkValue := &api.ThinkValue{Value: false}
+
 		req := &api.GenerateRequest{
 			Model:  c.model,
 			Prompt: prompt,
+			Think:  thinkValue,
 		}
 
 		ctx, cancel := context.WithCancel(context.Background())
@@ -287,16 +294,19 @@ func (c *OllamaClient) StreamCommitMessage(prompt string) (<-chan StreamChunk, e
 			}
 
 			if resp.Response != "" {
-				fullResponse.WriteString(resp.Response)
+				// Only add to full response and send if there's actual content
+				if resp.Response != "" {
+					fullResponse.WriteString(resp.Response)
 
-				select {
-				case ch <- StreamChunk{
-					Content:    resp.Response,
-					IsComplete: resp.Done,
-					Error:      nil,
-				}:
-				case <-ctx.Done():
-					return ctx.Err()
+					select {
+					case ch <- StreamChunk{
+						Content:    resp.Response,
+						IsComplete: resp.Done,
+						Error:      nil,
+					}:
+					case <-ctx.Done():
+						return ctx.Err()
+					}
 				}
 			}
 
