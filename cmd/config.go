@@ -15,8 +15,8 @@ var configCmd = &cobra.Command{
 	Long: `Manage gcommit configuration settings like API keys.
 
 Examples:
-  gcommit config set api-key your-gemini-api-key
-  gcommit config get api-key
+  gcommit config set gemini-api-key your-gemini-api-key
+  gcommit config get gemini-api-key
   gcommit config show
   gcommit config delete`,
 }
@@ -27,12 +27,14 @@ var configSetCmd = &cobra.Command{
 	Long: `Set a configuration value.
 
 Available keys:
-  api-key      Google Gemini API key
-  user.name    Git user name for Signed-off-by
-  user.email   Git user email for Signed-off-by
+  gemini-api-key  Google Gemini API key
+  ollama-url      Ollama base URL (default: http://localhost:11434)
+  user.name       Git user name for Signed-off-by
+  user.email      Git user email for Signed-off-by
 
 Examples:
-  gcommit config set api-key your-gemini-api-key
+  gcommit config set gemini-api-key your-gemini-api-key
+  gcommit config set ollama-url http://localhost:11434
   gcommit config set user.name "Your Name"
   gcommit config set user.email "your.email@example.com"`,
 	Args: cobra.ExactArgs(2),
@@ -45,14 +47,15 @@ var configGetCmd = &cobra.Command{
 	Long: `Get a configuration value.
 
 Available keys:
-  api-key      Google Gemini API key
-  user.name    Git user name for Signed-off-by
-  user.email   Git user email for Signed-off-by
+  gemini-api-key  Google Gemini API key
+  ollama-url      Ollama base URL
+  user.name       Git user name for Signed-off-by
+  user.email      Git user email for Signed-off-by
 
 Examples:
-  gcommit config get api-key
-  gcommit config get user.name
-  gcommit config get user.email`,
+  gcommit config get gemini-api-key
+  gcommit config get ollama-url
+  gcommit config get user.name`,
 	Args: cobra.ExactArgs(1),
 	RunE: runConfigGet,
 }
@@ -87,11 +90,16 @@ func runConfigSet(cmd *cobra.Command, args []string) error {
 	uiClient := ui.New(verbose)
 
 	switch key {
-	case "api-key":
-		if err := configManager.SetAPIKey(value); err != nil {
-			return fmt.Errorf("failed to set API key: %w", err)
+	case "gemini-api-key":
+		if err := configManager.SetGeminiAPIKey(value); err != nil {
+			return fmt.Errorf("failed to set Gemini API key: %w", err)
 		}
-		uiClient.ShowSuccess(fmt.Sprintf("API key saved to %s", configManager.GetConfigPath()))
+		uiClient.ShowSuccess(fmt.Sprintf("Gemini API key saved to %s", configManager.GetConfigPath()))
+	case "ollama-url":
+		if err := configManager.SetOllamaURL(value); err != nil {
+			return fmt.Errorf("failed to set Ollama URL: %w", err)
+		}
+		uiClient.ShowSuccess(fmt.Sprintf("Ollama URL set to %s", value))
 	case "user.name":
 		// Get current email to preserve it
 		_, currentEmail, _ := configManager.GetUserInfo()
@@ -119,22 +127,28 @@ func runConfigGet(cmd *cobra.Command, args []string) error {
 	configManager := config.New()
 
 	switch key {
-	case "api-key":
-		apiKey, err := configManager.GetAPIKey()
+	case "gemini-api-key":
+		apiKey, err := configManager.GetGeminiAPIKey()
 		if err != nil {
-			return fmt.Errorf("failed to get API key: %w", err)
+			return fmt.Errorf("failed to get Gemini API key: %w", err)
 		}
 
 		if apiKey == "" {
-			fmt.Println("API key not set")
+			fmt.Println("Gemini API key not set")
 		} else {
 			// Mask the API key for security (show first 8 chars + asterisks)
 			if len(apiKey) > 8 {
-				fmt.Printf("API key: %s%s\n", apiKey[:8], "***************")
+				fmt.Printf("Gemini API key: %s%s\n", apiKey[:8], "***************")
 			} else {
-				fmt.Println("API key: ***************")
+				fmt.Println("Gemini API key: ***************")
 			}
 		}
+	case "ollama-url":
+		url, err := configManager.GetOllamaURL()
+		if err != nil {
+			return fmt.Errorf("failed to get Ollama URL: %w", err)
+		}
+		fmt.Printf("Ollama URL: %s\n", url)
 	case "user.name":
 		name, _, err := configManager.GetUserInfo()
 		if err != nil {
@@ -179,17 +193,27 @@ func runConfigShow(cmd *cobra.Command, args []string) error {
 
 	fmt.Printf("Configuration file: %s\n\n", configManager.GetConfigPath())
 
-	if config.APIKey == "" {
-		fmt.Println("API key: not set")
+	// Gemini API Key
+	geminiKey := config.GeminiAPIKey
+	if geminiKey == "" {
+		fmt.Println("Gemini API key: not set")
 	} else {
 		// Mask the API key for security
-		if len(config.APIKey) > 8 {
-			fmt.Printf("API key: %s%s\n", config.APIKey[:8], "***************")
+		if len(geminiKey) > 8 {
+			fmt.Printf("Gemini API key: %s%s\n", geminiKey[:8], "***************")
 		} else {
-			fmt.Println("API key: ***************")
+			fmt.Println("Gemini API key: ***************")
 		}
 	}
 
+	// Ollama Configuration
+	ollamaURL := config.OllamaURL
+	if ollamaURL == "" {
+		ollamaURL = "http://localhost:11434" // Default
+	}
+	fmt.Printf("Ollama URL: %s\n", ollamaURL)
+
+	// User Information
 	if config.UserName == "" {
 		fmt.Println("User name: not set")
 	} else {

@@ -2,17 +2,29 @@ package banner
 
 import (
 	"fmt"
+	"os"
 	"strings"
 
 	"github.com/charmbracelet/lipgloss"
+	"github.com/mattn/go-runewidth"
+	"golang.org/x/term"
 )
 
-const (
-	BannerWidth = 80
-)
+// getTerminalWidth returns the terminal width, with a fallback to 80
+func getTerminalWidth() int {
+	width, _, err := term.GetSize(int(os.Stdout.Fd()))
+	if err != nil {
+		return 80 // Fallback width
+	}
+	if width < 50 {
+		return 50 // Minimum width for banner
+	}
+	return width
+}
 
 // DisplayMainBanner displays a beautiful ASCII banner for gcommit
 func DisplayMainBanner() {
+	bannerWidth := getTerminalWidth()
 	// ASCII art for "gcommit"
 	asciiArt := []string{
 		"  __ _  ___ ___  _ __ ___  _ __ ___  (_) |_ ",
@@ -22,19 +34,17 @@ func DisplayMainBanner() {
 		" |___/                                    ",
 	}
 
-	// Calculate the maximum line width in the ASCII art
+	// Calculate the maximum line width in the ASCII art using proper Unicode width
 	maxLineWidth := 0
 	for _, line := range asciiArt {
-		if len(line) > maxLineWidth {
-			maxLineWidth = len(line)
+		lineWidth := runewidth.StringWidth(line)
+		if lineWidth > maxLineWidth {
+			maxLineWidth = lineWidth
 		}
 	}
 
-	availableWidth := BannerWidth - 2 // Account for borders
-	totalPadding := availableWidth - maxLineWidth
-	if totalPadding < 0 {
-		totalPadding = 0
-	}
+	availableWidth := bannerWidth - 2 // Account for borders
+	totalPadding := max(availableWidth-maxLineWidth, 0)
 	sidePadding := totalPadding / 2
 
 	// Colors
@@ -42,7 +52,7 @@ func DisplayMainBanner() {
 	textColor := lipgloss.Color("#00FF87")
 
 	// Create border line
-	borderLine := strings.Repeat("─", BannerWidth-2)
+	borderLine := strings.Repeat("─", bannerWidth-2)
 
 	// Top border
 	fmt.Printf("\n%s%s%s\n",
@@ -52,17 +62,14 @@ func DisplayMainBanner() {
 
 	// ASCII art lines
 	for _, line := range asciiArt {
-		visibleWidth := len(line)
+		visibleWidth := runewidth.StringWidth(line)
 		leftPadding := sidePadding
 		if visibleWidth < maxLineWidth {
 			contentPadding := maxLineWidth - visibleWidth
 			leftPadding += contentPadding / 2
 		}
 
-		rightPadding := availableWidth - leftPadding - visibleWidth
-		if rightPadding < 0 {
-			rightPadding = 0
-		}
+		rightPadding := max(availableWidth-leftPadding-visibleWidth, 0)
 
 		fmt.Printf("%s%s%s%s%s\n",
 			lipgloss.NewStyle().Foreground(borderColor).Render("│"),
@@ -74,12 +81,9 @@ func DisplayMainBanner() {
 
 	// Subtitle
 	subtitle := "🤖 AI-powered Git commit assistant"
-	subtitleWidth := len(subtitle)
+	subtitleWidth := runewidth.StringWidth(subtitle)
 	subtitlePadding := (availableWidth - subtitleWidth) / 2
-	subtitleRightPadding := availableWidth - subtitlePadding - subtitleWidth
-	if subtitleRightPadding < 0 {
-		subtitleRightPadding = 0
-	}
+	subtitleRightPadding := max(availableWidth-subtitlePadding-subtitleWidth, 0)
 
 	fmt.Printf("%s%s%s%s%s\n",
 		lipgloss.NewStyle().Foreground(borderColor).Render("│"),

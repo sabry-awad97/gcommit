@@ -9,9 +9,12 @@ import (
 
 // Config represents the application configuration
 type Config struct {
-	APIKey    string `json:"api_key"`
 	UserName  string `json:"user_name"`
 	UserEmail string `json:"user_email"`
+
+	// AI provider configuration
+	GeminiAPIKey string `json:"gemini_api_key,omitempty"` // Gemini API key
+	OllamaURL    string `json:"ollama_url,omitempty"`     // Ollama base URL
 }
 
 // Manager handles configuration operations
@@ -79,27 +82,6 @@ func (m *Manager) Save(config *Config) error {
 	return nil
 }
 
-// SetAPIKey sets the API key in the config
-func (m *Manager) SetAPIKey(apiKey string) error {
-	config, err := m.Load()
-	if err != nil {
-		return err
-	}
-
-	config.APIKey = apiKey
-	return m.Save(config)
-}
-
-// GetAPIKey gets the API key from the config
-func (m *Manager) GetAPIKey() (string, error) {
-	config, err := m.Load()
-	if err != nil {
-		return "", err
-	}
-
-	return config.APIKey, nil
-}
-
 // SetUserInfo sets the user name and email in the config
 func (m *Manager) SetUserInfo(name, email string) error {
 	config, err := m.Load()
@@ -144,4 +126,51 @@ func (m *Manager) DeleteConfig() error {
 	}
 
 	return nil
+}
+
+// SetGeminiAPIKey sets the Gemini API key
+func (m *Manager) SetGeminiAPIKey(apiKey string) error {
+	config, err := m.Load()
+	if err != nil {
+		return err
+	}
+
+	config.GeminiAPIKey = apiKey
+	return m.Save(config)
+}
+
+// GetGeminiAPIKey gets the Gemini API key
+func (m *Manager) GetGeminiAPIKey() (string, error) {
+	config, err := m.Load()
+	if err != nil {
+		return "", err
+	}
+
+	return config.GeminiAPIKey, nil
+}
+
+// SetOllamaURL sets the Ollama URL configuration
+func (m *Manager) SetOllamaURL(url string) error {
+	config, err := m.Load()
+	if err != nil {
+		return err
+	}
+
+	config.OllamaURL = url
+	return m.Save(config)
+}
+
+// GetOllamaURL gets the Ollama URL configuration
+func (m *Manager) GetOllamaURL() (string, error) {
+	config, err := m.Load()
+	if err != nil {
+		return "", err
+	}
+
+	url := config.OllamaURL
+	if url == "" {
+		url = "http://localhost:11434" // Default
+	}
+
+	return url, nil
 }

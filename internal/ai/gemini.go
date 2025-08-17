@@ -9,13 +9,29 @@ import (
 	"google.golang.org/genai"
 )
 
-// Client handles AI operations using Google Gemini
-type Client struct {
+// Provider represents an AI provider interface
+type Provider interface {
+	GenerateCommitMessage(prompt string) (string, error)
+	GenerateCommitMessageWithContext(prompt string, context CommitContext) (string, error)
+}
+
+// CommitContext provides additional context for commit message generation
+type CommitContext struct {
+	RepoName       string
+	Branch         string
+	FilesChanged   int
+	LinesAdded     int
+	LinesRemoved   int
+	AdditionalInfo string
+}
+
+// GeminiClient handles AI operations using Google Gemini
+type GeminiClient struct {
 	client *genai.Client
 }
 
 // NewGemini creates a new Gemini AI client
-func NewGemini(apiKey string) *Client {
+func NewGemini(apiKey string) *GeminiClient {
 	ctx := context.Background()
 
 	// Set the API key in the context or environment
@@ -27,18 +43,18 @@ func NewGemini(apiKey string) *Client {
 		log.Fatal(err)
 	}
 
-	return &Client{
+	return &GeminiClient{
 		client: client,
 	}
 }
 
 // GenerateCommitMessage generates a commit message based on the git diff
-func (c *Client) GenerateCommitMessage(prompt string) (string, error) {
+func (c *GeminiClient) GenerateCommitMessage(prompt string) (string, error) {
 	ctx := context.Background()
 
 	result, err := c.client.Models.GenerateContent(
 		ctx,
-		"gemini-1.5-flash",
+		"gemini-2.5-flash",
 		genai.Text(prompt),
 		nil,
 	)
@@ -58,7 +74,7 @@ func (c *Client) GenerateCommitMessage(prompt string) (string, error) {
 }
 
 // GenerateCommitMessageWithContext generates a commit message with additional context
-func (c *Client) GenerateCommitMessageWithContext(prompt string, context CommitContext) (string, error) {
+func (c *GeminiClient) GenerateCommitMessageWithContext(prompt string, context CommitContext) (string, error) {
 	enhancedPrompt := fmt.Sprintf(`%s
 
 Additional Context:
@@ -71,16 +87,6 @@ Additional Context:
 %s`, prompt, context.RepoName, context.Branch, context.FilesChanged, context.LinesAdded, context.LinesRemoved, context.AdditionalInfo)
 
 	return c.GenerateCommitMessage(enhancedPrompt)
-}
-
-// CommitContext provides additional context for commit message generation
-type CommitContext struct {
-	RepoName       string
-	Branch         string
-	FilesChanged   int
-	LinesAdded     int
-	LinesRemoved   int
-	AdditionalInfo string
 }
 
 // cleanCommitMessage cleans up the generated commit message

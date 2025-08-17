@@ -2,6 +2,7 @@ package ui
 
 import (
 	"fmt"
+	"os"
 	"regexp"
 	"strings"
 	"time"
@@ -10,6 +11,8 @@ import (
 
 	"github.com/charmbracelet/huh"
 	"github.com/charmbracelet/lipgloss"
+	"github.com/mattn/go-runewidth"
+	"golang.org/x/term"
 )
 
 // Client handles beautiful terminal UI operations
@@ -24,6 +27,18 @@ func New(verbose bool) *Client {
 		verbose: verbose,
 		spinner: NewSpinner(),
 	}
+}
+
+// getTerminalWidth returns the terminal width, with a fallback to 80
+func getTerminalWidth() int {
+	width, _, err := term.GetSize(int(os.Stdout.Fd()))
+	if err != nil {
+		return 80 // Fallback width
+	}
+	if width < 40 {
+		return 40 // Minimum width
+	}
+	return width
 }
 
 // Color scheme
@@ -57,18 +72,7 @@ var (
 	infoStyle = lipgloss.NewStyle().
 			Foreground(mutedColor)
 
-	commitMessageStyle = lipgloss.NewStyle().
-				Foreground(lipgloss.Color("#FFFFFF")).
-				Padding(1, 2).
-				Margin(1, 0).
-				Border(lipgloss.RoundedBorder()).
-				BorderForeground(primaryColor)
-
-	boxStyle = lipgloss.NewStyle().
-			Border(lipgloss.RoundedBorder()).
-			BorderForeground(primaryColor).
-			Padding(1, 2).
-			Margin(1, 0)
+	// Note: These styles will be dynamically sized in the functions that use them
 )
 
 // ShowTitle displays the application title
@@ -106,10 +110,26 @@ func (c *Client) ShowVerboseInfo(message string) {
 
 // ShowCommitMessage displays the generated commit message in a beautiful box with markdown parsing
 func (c *Client) ShowCommitMessage(message string) {
-	// Display the multi-line commit message properly
-	maxWidth := 80 // Wider box for better readability
+	// Get terminal width and calculate content width
+	termWidth := getTerminalWidth()
+	contentWidth := max(
+		// Account for borders and padding (2 border + 4 padding)
+		termWidth-6,
+		// Minimum content width
+		40,
+	)
+
+	// Create dynamic commit message style
+	commitMessageStyle := lipgloss.NewStyle().
+		Foreground(lipgloss.Color("#FFFFFF")).
+		Padding(1, 2).
+		Margin(1, 0).
+		Border(lipgloss.RoundedBorder()).
+		BorderForeground(primaryColor).
+		Width(termWidth - 2) // Full width minus border
+
 	parsedMessage := c.parseMarkdown(message)
-	wrappedMessage := wrapText(parsedMessage, maxWidth)
+	wrappedMessage := wrapText(parsedMessage, contentWidth)
 	formatted := commitMessageStyle.Render(wrappedMessage)
 	fmt.Println(formatted)
 }
@@ -178,7 +198,7 @@ func wrapText(text string, width int) string {
 		}
 
 		// If paragraph fits within width, keep as is
-		if len(paragraph) <= width {
+		if runewidth.StringWidth(paragraph) <= width {
 			wrappedParagraphs = append(wrappedParagraphs, paragraph)
 			continue
 		}
@@ -195,7 +215,9 @@ func wrapText(text string, width int) string {
 
 		for _, word := range words {
 			// If adding this word would exceed width, start new line
-			if currentLine.Len() > 0 && currentLine.Len()+1+len(word) > width {
+			currentLineWidth := runewidth.StringWidth(currentLine.String())
+			wordWidth := runewidth.StringWidth(word)
+			if currentLine.Len() > 0 && currentLineWidth+1+wordWidth > width {
 				lines = append(lines, currentLine.String())
 				currentLine.Reset()
 			}
@@ -286,6 +308,16 @@ func (c *Client) ReviewCommitMessage(message string) (string, string, bool, erro
 // ShowDiffSummary displays a summary of the changes
 func (c *Client) ShowDiffSummary(filesChanged int, linesAdded, linesRemoved int) {
 	summary := fmt.Sprintf("📊 Changes: %d files, +%d/-%d lines", filesChanged, linesAdded, linesRemoved)
+
+	// Create dynamic box style with full terminal width
+	termWidth := getTerminalWidth()
+	boxStyle := lipgloss.NewStyle().
+		Border(lipgloss.RoundedBorder()).
+		BorderForeground(primaryColor).
+		Padding(1, 2).
+		Margin(1, 0).
+		Width(termWidth - 2) // Full width minus border
+
 	content := boxStyle.Render(summary)
 	fmt.Println(content)
 }
@@ -468,6 +500,15 @@ func (c *Client) ShowStagingSummary(stagedFiles []string, allFiles bool) {
 		message = fmt.Sprintf("✅ Staged %d selected files", len(stagedFiles))
 	}
 
+	// Create dynamic box style with full terminal width
+	termWidth := getTerminalWidth()
+	boxStyle := lipgloss.NewStyle().
+		Border(lipgloss.RoundedBorder()).
+		BorderForeground(primaryColor).
+		Padding(1, 2).
+		Margin(1, 0).
+		Width(termWidth - 2) // Full width minus border
+
 	content := boxStyle.Render(message)
 	fmt.Println(content)
 
@@ -479,6 +520,90 @@ func (c *Client) ShowStagingSummary(stagedFiles []string, allFiles bool) {
 	}
 }
 
+// ProviderInfo holds information about an AI provider
+type ProviderInfo struct {
+	Name        string
+	Description string
+	Available   bool
+	Error       string
+}
+
+// ShowProviderSelection allows user to select an AI provider
+func (c *Client) ShowProviderSelection(providers []ProviderInfo) (string, error) {
+	if len(providers) == 0 {
+		return "", fmt.Errorf("no providers available")
+	}
+
+	var selectedProvider string
+
+	// Create options for available providers only
+	var options []huh.Option[string]
+	for _, provider := range providers {
+		if provider.Available {
+			options = append(options, huh.NewOption(provider.Description, provider.Name))
+		}
+	}
+
+	if len(options) == 0 {
+		// Show error information for unavailable providers
+		var errorMsg strings.Builder
+		errorMsg.WriteString("No AI providers are currently available:\n\n")
+		for _, provider := range providers {
+			if !provider.Available {
+				errorMsg.WriteString(fmt.Sprintf("❌ %s: %s\n", provider.Description, provider.Error))
+			}
+		}
+		return "", fmt.Errorf("%s", errorMsg.String())
+	}
+
+	form := huh.NewForm(
+		huh.NewGroup(
+			huh.NewSelect[string]().
+				Title("🤖 Choose your AI provider for commit message generation:").
+				Description("Select the AI service you'd like to use").
+				Options(options...).
+				Value(&selectedProvider),
+		),
+	)
+
+	if err := form.Run(); err != nil {
+		return "", fmt.Errorf("failed to show provider selection: %w", err)
+	}
+
+	return selectedProvider, nil
+}
+
+// ShowModelSelection allows user to select an Ollama model
+func (c *Client) ShowModelSelection(models []string) (string, error) {
+	if len(models) == 0 {
+		return "", fmt.Errorf("no models available")
+	}
+
+	var selectedModel string
+
+	// Create options for the select form
+	options := make([]huh.Option[string], len(models))
+	for i, model := range models {
+		options[i] = huh.NewOption(model, model)
+	}
+
+	form := huh.NewForm(
+		huh.NewGroup(
+			huh.NewSelect[string]().
+				Title("🏠 Select Ollama model for commit message generation:").
+				Description("Choose from your locally available models").
+				Options(options...).
+				Value(&selectedModel),
+		),
+	)
+
+	if err := form.Run(); err != nil {
+		return "", fmt.Errorf("failed to show model selection: %w", err)
+	}
+
+	return selectedModel, nil
+}
+
 // ShowHelp displays help information
 func (c *Client) ShowHelp() {
 	help := `
@@ -488,7 +613,6 @@ USAGE:
   gcommit [flags]
 
 FLAGS:
-  -k, --api-key string     Google Gemini API key (or set GEMINI_API_KEY env var)
   -d, --dry-run           Generate commit message without committing
   -i, --interactive       Interactive mode for reviewing messages (default true)
   -v, --verbose           Verbose output
@@ -501,9 +625,6 @@ EXAMPLES:
   # Generate message without committing
   gcommit --dry-run
 
-  # Use specific API key
-  gcommit --api-key your-gemini-api-key
-
   # Non-interactive mode (auto-commit)
   gcommit --interactive=false
 
@@ -515,6 +636,15 @@ SETUP:
 
 For more information, visit: https://github.com/yourusername/gcommit
 `
+
+	// Create dynamic box style with full terminal width
+	termWidth := getTerminalWidth()
+	boxStyle := lipgloss.NewStyle().
+		Border(lipgloss.RoundedBorder()).
+		BorderForeground(primaryColor).
+		Padding(1, 2).
+		Margin(1, 0).
+		Width(termWidth - 2) // Full width minus border
 
 	fmt.Println(boxStyle.Render(strings.TrimSpace(help)))
 }

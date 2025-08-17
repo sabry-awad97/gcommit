@@ -17,6 +17,7 @@ import (
 
 var (
 	apiKey      string
+	aiProvider  string
 	dryRun      bool
 	interactive bool
 	verbose     bool
@@ -26,11 +27,11 @@ var (
 var rootCmd = &cobra.Command{
 	Use:   "gcommit",
 	Short: "🤖 AI-powered, beautiful Git commit assistant",
-	Long: `gcommit is an AI-powered Git commit assistant that generates beautiful, 
+	Long: `gcommit is an AI-powered Git commit assistant that generates beautiful,
 conventional commit messages based on your staged changes.
 
 Features:
-• 🤖 AI-powered commit message generation using Google Gemini
+• 🤖 AI-powered commit message generation using Google Gemini or Ollama
 • 🎨 Beautiful terminal UI with interactive prompts
 • 📝 Follows conventional commit standards
 • 🔍 Analyzes git diff to understand changes
@@ -44,6 +45,7 @@ func Execute() error {
 
 func init() {
 	rootCmd.Flags().StringVarP(&apiKey, "api-key", "k", "", "Google Gemini API key (or set GEMINI_API_KEY env var)")
+	rootCmd.Flags().StringVarP(&aiProvider, "ai-provider", "", "", "AI provider to use (gemini or ollama)")
 	rootCmd.Flags().BoolVarP(&dryRun, "dry-run", "d", false, "Generate commit message without committing")
 	rootCmd.Flags().BoolVarP(&interactive, "interactive", "i", true, "Interactive mode for reviewing messages")
 	rootCmd.Flags().BoolVarP(&verbose, "verbose", "v", false, "Verbose output")
@@ -52,34 +54,99 @@ func init() {
 
 func runGcommit(cmd *cobra.Command, args []string) error {
 	// Display banner
-	if !verbose {
-		banner.DisplayCompactBanner()
+	if verbose {
+		banner.DisplayCompactBanner() // Compact banner in verbose mode to save space
 	} else {
-		banner.DisplayMainBanner()
+		banner.DisplayMainBanner() // Beautiful main banner by default
 	}
 
-	// Get API key from multiple sources (priority: flag > env var > config file)
-	if apiKey == "" {
-		apiKey = os.Getenv("GEMINI_API_KEY")
-	}
-	if apiKey == "" {
-		// Try to get from config file
-		configManager := config.New()
-		configAPIKey, err := configManager.GetAPIKey()
-		if err != nil {
-			return fmt.Errorf("failed to read config: %w", err)
-		}
-		apiKey = configAPIKey
-	}
-	if apiKey == "" {
-		return fmt.Errorf("API key required: use --api-key flag, set GEMINI_API_KEY environment variable, or run 'gcommit config set api-key your-key'")
-	}
-
-	// Initialize components
-	gitClient := git.New()
-	aiClient := ai.NewGemini(apiKey)
-	prompter := prompt.New()
+	// Initialize configuration manager and UI client
+	configManager := config.New()
 	uiClient := ui.New(verbose)
+
+	// Determine AI provider (priority: flag > interactive selection)
+	provider := aiProvider
+	if provider == "" {
+		// Show interactive provider selection
+		selectedProvider, err := showProviderSelection(configManager, uiClient)
+		if err != nil {
+			return fmt.Errorf("failed to select AI provider: %w", err)
+		}
+		provider = selectedProvider
+	}
+
+	// Initialize AI client based on provider
+	var aiClient ai.Provider
+	var err error
+
+	switch provider {
+	case "gemini":
+		// Get Gemini API key from multiple sources (priority: flag > env var > config file)
+		geminiKey := apiKey
+		if geminiKey == "" {
+			geminiKey = os.Getenv("GEMINI_API_KEY")
+		}
+		if geminiKey == "" {
+			geminiKey, err = configManager.GetGeminiAPIKey()
+			if err != nil {
+				return fmt.Errorf("failed to read Gemini API key from config: %w", err)
+			}
+		}
+		if geminiKey == "" {
+			return fmt.Errorf("gemini API key required: use --api-key flag, set GEMINI_API_KEY environment variable, or run 'gcommit config set gemini-api-key your-key'")
+		}
+		aiClient = ai.NewGemini(geminiKey)
+
+	case "ollama":
+		// Get Ollama configuration
+		ollamaURL, err := configManager.GetOllamaURL()
+		if err != nil {
+			return fmt.Errorf("failed to read Ollama config: %w", err)
+		}
+
+		ollamaClient := ai.NewOllama(ollamaURL, "")
+
+		// Check if Ollama is available
+		if err := ollamaClient.IsAvailable(); err != nil {
+			return fmt.Errorf("ollama is not available: %w\n\nMake sure Ollama is running:\n  ollama serve\n\nOr configure a different provider:\n  gcommit config set ai-provider gemini", err)
+		}
+
+		// Get available models and let user select
+		models, err := ollamaClient.ListModels()
+		if err != nil {
+			return fmt.Errorf("failed to get Ollama models: %w", err)
+		}
+
+		if len(models) == 0 {
+			return fmt.Errorf("no Ollama models available. Pull a model first:\n  ollama pull llama3.2")
+		}
+
+		// Show model selection UI
+		selectedModel, err := uiClient.ShowModelSelection(models)
+		if err != nil {
+			return fmt.Errorf("failed to show model selection: %w", err)
+		}
+
+		if selectedModel == "" {
+			return fmt.Errorf("no model selected")
+		}
+
+		// Set the selected model
+		ollamaClient.SetModel(selectedModel)
+
+		if verbose {
+			uiClient.ShowVerboseInfo(fmt.Sprintf("Using Ollama model: %s", selectedModel))
+		}
+
+		aiClient = ollamaClient
+
+	default:
+		return fmt.Errorf("unsupported AI provider: %s (supported: gemini, ollama)", provider)
+	}
+
+	// Initialize other components
+	gitClient := git.New()
+	prompter := prompt.New()
 
 	// Check if we're in a git repository
 	if !gitClient.IsGitRepo() {
@@ -268,4 +335,53 @@ func runGcommit(cmd *cobra.Command, args []string) error {
 	}
 
 	return nil
+}
+
+// showProviderSelection shows an interactive provider selection UI
+func showProviderSelection(configManager *config.Manager, uiClient *ui.Client) (string, error) {
+	// Check provider availability
+	providers := []ui.ProviderInfo{
+		{
+			Name:        "gemini",
+			Description: "🔮 Google Gemini - Cloud-based AI with advanced reasoning",
+			Available:   true, // Will be checked below
+		},
+		{
+			Name:        "ollama",
+			Description: "🏠 Ollama - Local AI models running on your machine",
+			Available:   false, // Will be checked below
+		},
+	}
+
+	// Check Gemini availability (API key configured)
+	geminiKey, err := configManager.GetGeminiAPIKey()
+	if err != nil || geminiKey == "" {
+		providers[0].Available = false
+		providers[0].Error = "API key not configured. Run: gcommit config set gemini-api-key your-key"
+	}
+
+	// Check Ollama availability
+	ollamaURL, err := configManager.GetOllamaURL()
+	if err != nil {
+		providers[1].Available = false
+		providers[1].Error = "configuration error"
+	} else {
+		ollamaClient := ai.NewOllama(ollamaURL, "")
+		if err := ollamaClient.IsAvailable(); err != nil {
+			providers[1].Available = false
+			providers[1].Error = "not running. Start with: ollama serve"
+		} else {
+			// Check if any models are available
+			models, err := ollamaClient.ListModels()
+			if err != nil || len(models) == 0 {
+				providers[1].Available = false
+				providers[1].Error = "no models available. Pull a model with: ollama pull llama3.2"
+			} else {
+				providers[1].Available = true
+			}
+		}
+	}
+
+	// Show provider selection UI
+	return uiClient.ShowProviderSelection(providers)
 }
