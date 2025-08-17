@@ -8,7 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 
-	"gcommit/internal/ignore"
+	ignore "github.com/sabhiram/go-gitignore"
 )
 
 // Client handles Git operations
@@ -106,9 +106,14 @@ func (c *Client) GetStagedFiles() ([]FileStatus, error) {
 		return nil, fmt.Errorf("failed to get repo info: %w", err)
 	}
 
-	ignoreParser := ignore.New()
-	if err := ignoreParser.LoadFromRepo(repoInfo.Root); err != nil {
-		return nil, fmt.Errorf("failed to load .gcommitignore: %w", err)
+	// Load gitignore patterns from .gcommitignore file
+	ignorePath := filepath.Join(repoInfo.Root, ".gcommitignore")
+	var ignoreParser *ignore.GitIgnore
+	if _, err := os.Stat(ignorePath); err == nil {
+		ignoreParser, err = ignore.CompileIgnoreFile(ignorePath)
+		if err != nil {
+			return nil, fmt.Errorf("failed to load .gcommitignore: %w", err)
+		}
 	}
 
 	var files []FileStatus
@@ -124,7 +129,12 @@ func (c *Client) GetStagedFiles() ([]FileStatus, error) {
 			path := strings.Join(parts[1:], " ")
 
 			// Check if file should be ignored
-			if !ignoreParser.ShouldIgnore(path) {
+			shouldIgnore := false
+			if ignoreParser != nil {
+				shouldIgnore = ignoreParser.MatchesPath(path)
+			}
+
+			if !shouldIgnore {
 				status := FileStatus{
 					Status: parts[0],
 					Path:   path,
@@ -215,15 +225,20 @@ func (c *Client) GetUnstagedFiles() ([]FileStatus, error) {
 		return nil, fmt.Errorf("failed to get repo info: %w", err)
 	}
 
-	ignoreParser := ignore.New()
-	if err := ignoreParser.LoadFromRepo(repoInfo.Root); err != nil {
-		return nil, fmt.Errorf("failed to load .gcommitignore: %w", err)
+	// Load gitignore patterns from .gcommitignore file
+	ignorePath := filepath.Join(repoInfo.Root, ".gcommitignore")
+	var ignoreParser *ignore.GitIgnore
+	if _, err := os.Stat(ignorePath); err == nil {
+		ignoreParser, err = ignore.CompileIgnoreFile(ignorePath)
+		if err != nil {
+			return nil, fmt.Errorf("failed to load .gcommitignore: %w", err)
+		}
 	}
 
 	var files []FileStatus
 	scanner := bufio.NewScanner(strings.NewReader(string(output)))
 	for scanner.Scan() {
-		line := strings.TrimSpace(scanner.Text())
+		line := scanner.Text() // Don't trim - we need to preserve the exact format
 		if line == "" {
 			continue
 		}
@@ -240,7 +255,12 @@ func (c *Client) GetUnstagedFiles() ([]FileStatus, error) {
 			// OR files that are untracked (status starts with '??')
 			if line[1] != ' ' && line[1] != '.' || strings.HasPrefix(status, "??") {
 				// Check if file should be ignored
-				if !ignoreParser.ShouldIgnore(path) {
+				shouldIgnore := false
+				if ignoreParser != nil {
+					shouldIgnore = ignoreParser.MatchesPath(path)
+				}
+
+				if !shouldIgnore {
 					files = append(files, FileStatus{
 						Status: status,
 						Path:   path,
@@ -369,24 +389,50 @@ type FileStatus struct {
 // GetStatusDisplay returns the display text and color for a git status
 func (fs FileStatus) GetStatusDisplay() (string, string) {
 	switch fs.Status {
-	case "A":
+	// Staged changes (first character)
+	case "A ":
 		return "new file:", "green"
-	case "M":
+	case "M ":
 		return "modified:", "yellow"
-	case "D":
+	case "D ":
 		return "deleted:", "red"
-	case "R":
+	case "R ":
 		return "renamed:", "blue"
-	case "C":
+	case "C ":
 		return "copied:", "blue"
-	case "U":
-		return "unmerged:", "red"
-	case "T":
+	case "T ":
 		return "type changed:", "magenta"
+
+	// Unstaged changes (second character)
+	case " A":
+		return "new file:", "green"
+	case " M":
+		return "modified:", "yellow"
+	case " D":
+		return "deleted:", "red"
+	case " R":
+		return "renamed:", "blue"
+	case " C":
+		return "copied:", "blue"
+	case " T":
+		return "type changed:", "magenta"
+
+	// Both staged and unstaged
+	case "MM":
+		return "modified:", "yellow"
+	case "AA":
+		return "new file:", "green"
+	case "DD":
+		return "deleted:", "red"
+
+	// Special cases
 	case "??":
 		return "untracked:", "cyan"
 	case "!!":
 		return "ignored:", "white"
+	case "UU":
+		return "unmerged:", "red"
+
 	default:
 		return "unknown:", "white"
 	}
