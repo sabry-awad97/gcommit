@@ -9,6 +9,7 @@ import (
 
 	"gcommit/internal/git"
 
+	"github.com/atotto/clipboard"
 	"github.com/charmbracelet/huh"
 	"github.com/charmbracelet/lipgloss"
 	"github.com/mattn/go-runewidth"
@@ -39,6 +40,20 @@ func getTerminalWidth() int {
 		return 40 // Minimum width
 	}
 	return width
+}
+
+// CopyToClipboard copies text to the system clipboard with proper error handling
+func (c *Client) CopyToClipboard(text string) error {
+	err := clipboard.WriteAll(text)
+	if err != nil {
+		return fmt.Errorf("failed to copy to clipboard: %w", err)
+	}
+	return nil
+}
+
+// ShowClipboardSuccess displays a success message for clipboard operations
+func (c *Client) ShowClipboardSuccess() {
+	c.ShowSuccess("📋 Commit message copied to clipboard!")
 }
 
 // Color scheme
@@ -263,6 +278,7 @@ func (c *Client) ReviewCommitMessage(message string) (string, string, bool, erro
 				Options(
 					huh.NewOption("✅ Use as-is", "use"),
 					huh.NewOption("✏️  Edit message", "edit"),
+					huh.NewOption("📋 Copy to clipboard", "copy"),
 					huh.NewOption("🔄 Regenerate", "regenerate"),
 					huh.NewOption("❌ Cancel", "cancel"),
 				).
@@ -296,6 +312,18 @@ func (c *Client) ReviewCommitMessage(message string) (string, string, bool, erro
 		}
 
 		return editedMessage, "", true, nil
+	case "copy":
+		// Copy to clipboard and show success message
+		if err := c.CopyToClipboard(message); err != nil {
+			c.ShowError(fmt.Sprintf("Failed to copy to clipboard: %v", err))
+			// Continue with the review flow after error
+			return c.ReviewCommitMessage(message)
+		}
+
+		c.ShowClipboardSuccess()
+
+		// After copying, continue with the review flow
+		return c.ReviewCommitMessage(message)
 	case "regenerate":
 		return "", "regenerate", false, nil
 	case "cancel":
