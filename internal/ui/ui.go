@@ -767,6 +767,241 @@ func (c *Client) ShowBranchCreationSuccess(branchName string) {
 	c.ShowSuccess(fmt.Sprintf("🌿 Created and switched to branch: %s", branchName))
 }
 
+// ShowMergePrompt displays merge readiness prompt
+func (c *Client) ShowMergePrompt(mergeInfo *git.MergeInfo) (string, error) {
+	var action string
+
+	// Create description with merge stats
+	description := fmt.Sprintf("Branch '%s' is %d commits ahead",
+		mergeInfo.SourceBranch, mergeInfo.CommitsAhead)
+
+	if mergeInfo.CommitsBehind > 0 {
+		description += fmt.Sprintf(" and %d commits behind '%s'",
+			mergeInfo.CommitsBehind, mergeInfo.TargetBranch)
+	}
+
+	if len(mergeInfo.FilesChanged) > 0 {
+		description += fmt.Sprintf(" • %d files changed", len(mergeInfo.FilesChanged))
+	}
+
+	form := huh.NewForm(
+		huh.NewGroup(
+			huh.NewSelect[string]().
+				Title(fmt.Sprintf("🔀 Ready to merge '%s' into '%s'?",
+					mergeInfo.SourceBranch, mergeInfo.TargetBranch)).
+				Description(description).
+				Options(
+					huh.NewOption("🚀 Merge and delete feature branch", "merge_delete"),
+					huh.NewOption("🔄 Merge but keep feature branch", "merge_keep"),
+					huh.NewOption("📋 Copy merge command to clipboard", "copy_command"),
+					huh.NewOption("👀 Preview merge (show diff summary)", "preview"),
+					huh.NewOption("❌ Cancel merge", "cancel"),
+				).
+				Value(&action),
+		),
+	)
+
+	if err := form.Run(); err != nil {
+		return "", fmt.Errorf("failed to show merge prompt: %w", err)
+	}
+
+	return action, nil
+}
+
+// ShowMergeStrategySelection displays merge strategy options
+func (c *Client) ShowMergeStrategySelection(options []git.MergeOption) (git.MergeStrategy, error) {
+	var selectedStrategy string
+
+	// Create options from available strategies
+	huhOptions := make([]huh.Option[string], 0)
+	for _, option := range options {
+		if option.Available {
+			label := option.Name
+			if option.Recommended {
+				label += " ⭐ (Recommended)"
+			}
+			label += " - " + option.Description
+			huhOptions = append(huhOptions, huh.NewOption(label, string(option.Strategy)))
+		}
+	}
+
+	// Add cancel option
+	huhOptions = append(huhOptions, huh.NewOption("❌ Cancel merge", "cancel"))
+
+	form := huh.NewForm(
+		huh.NewGroup(
+			huh.NewSelect[string]().
+				Title("🔀 Choose merge strategy:").
+				Description("Select how you want to merge the branches").
+				Options(huhOptions...).
+				Value(&selectedStrategy),
+		),
+	)
+
+	if err := form.Run(); err != nil {
+		return "", fmt.Errorf("failed to show merge strategy selection: %w", err)
+	}
+
+	if selectedStrategy == "cancel" {
+		return "", fmt.Errorf("merge cancelled")
+	}
+
+	return git.MergeStrategy(selectedStrategy), nil
+}
+
+// ShowMergePreview displays a preview of the merge
+func (c *Client) ShowMergePreview(mergeInfo *git.MergeInfo) {
+	// Create dynamic box style with full terminal width
+	termWidth := getTerminalWidth()
+	boxStyle := lipgloss.NewStyle().
+		Border(lipgloss.RoundedBorder()).
+		BorderForeground(primaryColor).
+		Padding(1, 2).
+		Margin(1, 0).
+		Width(termWidth - 2)
+
+	preview := fmt.Sprintf(`📊 Merge Preview: %s → %s
+
+📈 Commit Summary:
+  • %d commits ahead of %s
+  • %d commits behind %s
+
+📁 Files Changed (%d):`,
+		mergeInfo.SourceBranch, mergeInfo.TargetBranch,
+		mergeInfo.CommitsAhead, mergeInfo.TargetBranch,
+		mergeInfo.CommitsBehind, mergeInfo.TargetBranch,
+		len(mergeInfo.FilesChanged))
+
+	// Add file list (limit to first 10)
+	fileCount := len(mergeInfo.FilesChanged)
+	displayCount := min(fileCount, 10)
+
+	for i := 0; i < displayCount; i++ {
+		preview += fmt.Sprintf("\n  • %s", mergeInfo.FilesChanged[i])
+	}
+
+	if fileCount > 10 {
+		preview += fmt.Sprintf("\n  ... and %d more files", fileCount-10)
+	}
+
+	// Add conflict warning if applicable
+	if mergeInfo.HasConflicts {
+		preview += "\n\n⚠️  Potential Conflicts Detected:"
+		for _, file := range mergeInfo.ConflictFiles {
+			preview += fmt.Sprintf("\n  ⚠️  %s", file)
+		}
+	}
+
+	// Add merge strategy recommendation
+	if mergeInfo.CanFastForward {
+		preview += "\n\n✅ Fast-forward merge available (recommended)"
+	} else {
+		preview += "\n\n🔀 Merge commit will be created"
+	}
+
+	content := boxStyle.Render(preview)
+	fmt.Println(content)
+}
+
+// ShowMergeConflicts displays merge conflict information
+func (c *Client) ShowMergeConflicts(conflictFiles []string) (string, error) {
+	var action string
+
+	description := fmt.Sprintf("⚠️  %d files have merge conflicts that need to be resolved", len(conflictFiles))
+
+	form := huh.NewForm(
+		huh.NewGroup(
+			huh.NewSelect[string]().
+				Title("🚨 Merge Conflicts Detected").
+				Description(description).
+				Options(
+					huh.NewOption("🛠️  Open conflict resolution guide", "guide"),
+					huh.NewOption("📝 Show conflicted files", "show_files"),
+					huh.NewOption("🔄 Retry merge after manual resolution", "retry"),
+					huh.NewOption("❌ Abort merge", "abort"),
+				).
+				Value(&action),
+		),
+	)
+
+	if err := form.Run(); err != nil {
+		return "", fmt.Errorf("failed to show merge conflicts: %w", err)
+	}
+
+	return action, nil
+}
+
+// ShowPostMergeActions displays post-merge action options
+func (c *Client) ShowPostMergeActions(sourceBranch, targetBranch string) ([]string, error) {
+	var selectedActions []string
+
+	form := huh.NewForm(
+		huh.NewGroup(
+			huh.NewMultiSelect[string]().
+				Title("🎉 Merge successful! Choose post-merge actions:").
+				Description("Select additional actions to perform").
+				Options(
+					huh.NewOption("🚀 Push merged changes to origin", "push"),
+					huh.NewOption("🗑️  Delete local feature branch", "delete_local"),
+					huh.NewOption("🌐 Delete remote feature branch", "delete_remote"),
+					huh.NewOption("🏷️  Create release tag", "create_tag"),
+					huh.NewOption("📋 Generate merge summary", "generate_summary"),
+				).
+				Value(&selectedActions),
+		),
+	)
+
+	if err := form.Run(); err != nil {
+		return nil, fmt.Errorf("failed to show post-merge actions: %w", err)
+	}
+
+	return selectedActions, nil
+}
+
+// ShowMergeSuccess displays merge success message
+func (c *Client) ShowMergeSuccess(sourceBranch, targetBranch string, strategy git.MergeStrategy) {
+	message := fmt.Sprintf("🎉 Successfully merged '%s' into '%s' using %s",
+		sourceBranch, targetBranch, strategy)
+	c.ShowSuccess(message)
+}
+
+// ShowMergeCommandCopy displays the merge command for copying
+func (c *Client) ShowMergeCommandCopy(sourceBranch, targetBranch string, strategy git.MergeStrategy) error {
+	var command string
+
+	switch strategy {
+	case git.MergeStrategyFastForward:
+		command = fmt.Sprintf("git checkout %s && git merge --ff-only %s", targetBranch, sourceBranch)
+	case git.MergeStrategyMergeCommit:
+		command = fmt.Sprintf("git checkout %s && git merge --no-ff %s", targetBranch, sourceBranch)
+	case git.MergeStrategySquash:
+		command = fmt.Sprintf("git checkout %s && git merge --squash %s && git commit", targetBranch, sourceBranch)
+	case git.MergeStrategyRebase:
+		command = fmt.Sprintf("git checkout %s && git rebase %s %s && git checkout %s && git merge --ff-only %s",
+			sourceBranch, targetBranch, sourceBranch, targetBranch, sourceBranch)
+	default:
+		command = fmt.Sprintf("git checkout %s && git merge %s", targetBranch, sourceBranch)
+	}
+
+	if err := c.CopyToClipboard(command); err != nil {
+		c.ShowError(fmt.Sprintf("Failed to copy command: %v", err))
+		c.ShowInfo(fmt.Sprintf("Manual command: %s", command))
+		return err
+	}
+
+	c.ShowSuccess("📋 Merge command copied to clipboard!")
+	c.ShowInfo(fmt.Sprintf("Command: %s", command))
+	return nil
+}
+
+// min helper function for integer minimum
+func min(a, b int) int {
+	if a < b {
+		return a
+	}
+	return b
+}
+
 // ShowHelp displays help information
 func (c *Client) ShowHelp() {
 	help := `

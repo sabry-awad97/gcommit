@@ -1,48 +1,32 @@
 package ai
 
 import (
-	"bytes"
-	"encoding/json"
+	"context"
 	"fmt"
-	"io"
-	"net/http"
 	"strings"
 	"time"
+
+	"github.com/ollama/ollama/api"
 )
 
 // OllamaClient handles AI operations using Ollama
 type OllamaClient struct {
-	baseURL string
-	model   string
-	client  *http.Client
-}
-
-// OllamaRequest represents the request structure for Ollama API
-type OllamaRequest struct {
-	Model  string `json:"model"`
-	Prompt string `json:"prompt"`
-	Stream bool   `json:"stream"`
-}
-
-// OllamaResponse represents the response structure from Ollama API
-type OllamaResponse struct {
-	Response string `json:"response"`
-	Done     bool   `json:"done"`
-	Error    string `json:"error,omitempty"`
+	client *api.Client
+	model  string
 }
 
 // NewOllama creates a new Ollama AI client
 func NewOllama(baseURL, model string) *OllamaClient {
-	if baseURL == "" {
-		baseURL = "http://localhost:11434" // Default Ollama URL
+	// Create Ollama client using the official API
+	client, err := api.ClientFromEnvironment()
+	if err != nil {
+		// Fallback to default client if environment setup fails
+		client = api.NewClient(nil, nil)
 	}
 
 	return &OllamaClient{
-		baseURL: baseURL,
-		model:   model, // Can be empty, will be set later
-		client: &http.Client{
-			Timeout: 300 * time.Second, // 5 minutes - Ollama can be very slow for large models
-		},
+		client: client,
+		model:  model, // Can be empty, will be set later
 	}
 }
 
@@ -57,58 +41,30 @@ func (c *OllamaClient) GenerateCommitMessage(prompt string) (string, error) {
 		return "", fmt.Errorf("no model selected. Please select a model first")
 	}
 
-	request := OllamaRequest{
+	req := &api.GenerateRequest{
 		Model:  c.model,
 		Prompt: prompt,
-		Stream: false,
 	}
 
-	jsonData, err := json.Marshal(request)
+	ctx := context.Background()
+	var fullResponse strings.Builder
+
+	err := c.client.Generate(ctx, req, func(resp api.GenerateResponse) error {
+		fullResponse.WriteString(resp.Response)
+		return nil
+	})
+
 	if err != nil {
-		return "", fmt.Errorf("failed to marshal request: %w", err)
+		return "", fmt.Errorf("failed to generate with Ollama: %w", err)
 	}
 
-	resp, err := c.client.Post(
-		c.baseURL+"/api/generate",
-		"application/json",
-		bytes.NewBuffer(jsonData),
-	)
-	if err != nil {
-		if strings.Contains(err.Error(), "context deadline exceeded") {
-			return "", fmt.Errorf("ollama request timed out after 5 minutes. This can happen with large models or slow hardware. Try:\n  1. Use a smaller/faster model: ollama pull llama3.2:1b\n  2. Ensure Ollama has enough resources\n  3. Check if Ollama is responding: curl %s/api/tags", c.baseURL)
-		}
-		if strings.Contains(err.Error(), "connection refused") {
-			return "", fmt.Errorf("cannot connect to Ollama at %s. Make sure Ollama is running:\n  ollama serve", c.baseURL)
-		}
-		return "", fmt.Errorf("failed to make request to Ollama at %s: %w\n\nTroubleshooting:\n  1. Check if Ollama is running: ollama serve\n  2. Verify the URL is correct: %s\n  3. Try a different model if the current one is slow", c.baseURL, err, c.baseURL)
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode != http.StatusOK {
-		body, _ := io.ReadAll(resp.Body)
-		return "", fmt.Errorf("ollama API error (status %d): %s", resp.StatusCode, string(body))
-	}
-
-	body, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return "", fmt.Errorf("failed to read response: %w", err)
-	}
-
-	var response OllamaResponse
-	if err := json.Unmarshal(body, &response); err != nil {
-		return "", fmt.Errorf("failed to unmarshal response: %w", err)
-	}
-
-	if response.Error != "" {
-		return "", fmt.Errorf("ollama error: %s", response.Error)
-	}
-
-	if response.Response == "" {
+	result := strings.TrimSpace(fullResponse.String())
+	if result == "" {
 		return "", fmt.Errorf("empty commit message generated")
 	}
 
 	// Clean up the commit message
-	commitMessage := cleanCommitMessage(response.Response)
+	commitMessage := cleanCommitMessage(result)
 
 	return commitMessage, nil
 }
@@ -131,25 +87,12 @@ Additional Context:
 
 // IsAvailable checks if Ollama is running and accessible
 func (c *OllamaClient) IsAvailable() error {
-	// Use a shorter timeout for availability checks
-	client := &http.Client{
-		Timeout: 10 * time.Second,
-	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
 
-	resp, err := client.Get(c.baseURL + "/api/tags")
+	err := c.client.Heartbeat(ctx)
 	if err != nil {
-		if strings.Contains(err.Error(), "connection refused") {
-			return fmt.Errorf("ollama is not running. Start it with: ollama serve")
-		}
-		if strings.Contains(err.Error(), "context deadline exceeded") {
-			return fmt.Errorf("ollama at %s is not responding (timeout after 10s)", c.baseURL)
-		}
-		return fmt.Errorf("ollama is not accessible at %s: %w", c.baseURL, err)
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("ollama API returned status %d", resp.StatusCode)
+		return fmt.Errorf("ollama is not accessible: %w", err)
 	}
 
 	return nil
@@ -157,38 +100,16 @@ func (c *OllamaClient) IsAvailable() error {
 
 // ListModels returns available models from Ollama
 func (c *OllamaClient) ListModels() ([]string, error) {
-	// Use a shorter timeout for listing models
-	client := &http.Client{
-		Timeout: 30 * time.Second,
-	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
 
-	resp, err := client.Get(c.baseURL + "/api/tags")
+	resp, err := c.client.List(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("failed to get models: %w", err)
 	}
-	defer resp.Body.Close()
 
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("ollama API returned status %d", resp.StatusCode)
-	}
-
-	body, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return nil, fmt.Errorf("failed to read response: %w", err)
-	}
-
-	var response struct {
-		Models []struct {
-			Name string `json:"name"`
-		} `json:"models"`
-	}
-
-	if err := json.Unmarshal(body, &response); err != nil {
-		return nil, fmt.Errorf("failed to unmarshal response: %w", err)
-	}
-
-	models := make([]string, len(response.Models))
-	for i, model := range response.Models {
+	models := make([]string, len(resp.Models))
+	for i, model := range resp.Models {
 		models[i] = model.Name
 	}
 
@@ -232,58 +153,328 @@ RESPONSE FORMAT (JSON):
 
 Generate suggestions now:`, commitMessage, strings.Join(changedFiles, "\n"), currentBranch)
 
-	request := OllamaRequest{
+	req := &api.GenerateRequest{
 		Model:  c.model,
 		Prompt: prompt,
-		Stream: false,
 	}
 
-	jsonData, err := json.Marshal(request)
+	ctx := context.Background()
+	var fullResponse strings.Builder
+
+	err := c.client.Generate(ctx, req, func(resp api.GenerateResponse) error {
+		fullResponse.WriteString(resp.Response)
+		return nil
+	})
+
 	if err != nil {
-		return nil, fmt.Errorf("failed to marshal request: %w", err)
+		return nil, fmt.Errorf("failed to generate with Ollama: %w", err)
 	}
 
-	resp, err := c.client.Post(
-		c.baseURL+"/api/generate",
-		"application/json",
-		bytes.NewBuffer(jsonData),
-	)
-	if err != nil {
-		if strings.Contains(err.Error(), "context deadline exceeded") {
-			return nil, fmt.Errorf("ollama request timed out after 5 minutes. This can happen with large models or slow hardware. Try:\n  1. Use a smaller/faster model: ollama pull llama3.2:1b\n  2. Ensure Ollama has enough resources\n  3. Check if Ollama is responding: curl %s/api/tags", c.baseURL)
-		}
-		return nil, fmt.Errorf("failed to make request to Ollama: %w", err)
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode != http.StatusOK {
-		body, _ := io.ReadAll(resp.Body)
-		return nil, fmt.Errorf("ollama API error (status %d): %s", resp.StatusCode, string(body))
-	}
-
-	body, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return nil, fmt.Errorf("failed to read response: %w", err)
-	}
-
-	var response OllamaResponse
-	if err := json.Unmarshal(body, &response); err != nil {
-		return nil, fmt.Errorf("failed to unmarshal response: %w", err)
-	}
-
-	if response.Error != "" {
-		return nil, fmt.Errorf("ollama error: %s", response.Error)
-	}
-
-	if response.Response == "" {
+	responseText := strings.TrimSpace(fullResponse.String())
+	if responseText == "" {
 		return nil, fmt.Errorf("empty branch suggestions generated")
 	}
 
 	// Parse JSON response
-	suggestions, err := parseBranchSuggestions(response.Response)
+	suggestions, err := parseBranchSuggestions(responseText)
 	if err != nil {
 		return nil, fmt.Errorf("failed to parse branch suggestions: %w", err)
 	}
 
 	return suggestions, nil
+}
+
+// GenerateMergeMessage generates an intelligent merge commit message using Ollama
+func (c *OllamaClient) GenerateMergeMessage(sourceBranch, targetBranch string, changedFiles []string, commitsAhead int) (string, error) {
+	if c.model == "" {
+		return "", fmt.Errorf("no model selected. Please select a model first")
+	}
+
+	prompt := fmt.Sprintf(`You are an expert Git workflow assistant. Generate a clear and informative merge commit message for the following merge operation.
+
+MERGE DETAILS:
+Source Branch: %s
+Target Branch: %s
+Commits Being Merged: %d
+Changed Files: %d
+
+CHANGED FILES:
+%s
+
+REQUIREMENTS:
+1. Follow conventional commit format if applicable
+2. Be concise but descriptive (50-72 characters for subject line)
+3. Include the feature/branch name context
+4. Mention key changes or functionality being merged
+5. Use present tense ("Merge" not "Merged")
+
+EXAMPLES:
+- "Merge feature/user-authentication into main"
+- "Merge bugfix/login-timeout into develop"
+- "feat: merge user authentication system from feature/auth"
+
+Generate a merge commit message now:`, sourceBranch, targetBranch, commitsAhead, len(changedFiles), strings.Join(changedFiles, "\n"))
+
+	req := &api.GenerateRequest{
+		Model:  c.model,
+		Prompt: prompt,
+	}
+
+	ctx := context.Background()
+	var fullResponse strings.Builder
+
+	err := c.client.Generate(ctx, req, func(resp api.GenerateResponse) error {
+		fullResponse.WriteString(resp.Response)
+		return nil
+	})
+
+	if err != nil {
+		// Fallback to simple merge message on error
+		return fmt.Sprintf("Merge %s into %s", sourceBranch, targetBranch), nil
+	}
+
+	mergeMessage := strings.TrimSpace(fullResponse.String())
+	if mergeMessage == "" {
+		// Fallback to simple merge message
+		return fmt.Sprintf("Merge %s into %s", sourceBranch, targetBranch), nil
+	}
+
+	// Ensure it starts with "Merge" if it doesn't already
+	if !strings.HasPrefix(strings.ToLower(mergeMessage), "merge") &&
+		!strings.Contains(strings.ToLower(mergeMessage), "feat:") &&
+		!strings.Contains(strings.ToLower(mergeMessage), "fix:") {
+		mergeMessage = fmt.Sprintf("Merge %s into %s\n\n%s", sourceBranch, targetBranch, mergeMessage)
+	}
+
+	return mergeMessage, nil
+}
+
+// StreamCommitMessage generates a commit message with real-time streaming
+func (c *OllamaClient) StreamCommitMessage(prompt string) (<-chan StreamChunk, error) {
+	if c.model == "" {
+		ch := make(chan StreamChunk, 1)
+		ch <- StreamChunk{
+			Content:    "",
+			IsComplete: true,
+			Error:      fmt.Errorf("no model selected. Please select a model first"),
+		}
+		close(ch)
+		return ch, nil
+	}
+
+	ch := make(chan StreamChunk, 10)
+
+	go func() {
+		defer close(ch)
+
+		// Use official Ollama API for streaming
+		req := &api.GenerateRequest{
+			Model:  c.model,
+			Prompt: prompt,
+		}
+
+		ctx := context.Background()
+		var fullResponse strings.Builder
+
+		err := c.client.Generate(ctx, req, func(resp api.GenerateResponse) error {
+			if resp.Response != "" {
+				fullResponse.WriteString(resp.Response)
+
+				ch <- StreamChunk{
+					Content:    resp.Response,
+					IsComplete: resp.Done,
+					Error:      nil,
+				}
+			}
+
+			return nil
+		})
+
+		if err != nil {
+			ch <- StreamChunk{
+				Content:    "",
+				IsComplete: true,
+				Error:      fmt.Errorf("failed to generate with Ollama: %w", err),
+			}
+		}
+	}()
+
+	return ch, nil
+}
+
+// StreamBranchSuggestions generates branch suggestions with real-time streaming
+func (c *OllamaClient) StreamBranchSuggestions(commitMessage string, changedFiles []string, currentBranch string) (<-chan StreamChunk, error) {
+	if c.model == "" {
+		ch := make(chan StreamChunk, 1)
+		ch <- StreamChunk{
+			Content:    "",
+			IsComplete: true,
+			Error:      fmt.Errorf("no model selected. Please select a model first"),
+		}
+		close(ch)
+		return ch, nil
+	}
+
+	ch := make(chan StreamChunk, 10)
+
+	go func() {
+		defer close(ch)
+
+		prompt := fmt.Sprintf(`You are an expert Git workflow assistant. Analyze the following commit information and suggest 3-5 meaningful branch names.
+
+COMMIT MESSAGE:
+%s
+
+CHANGED FILES:
+%s
+
+CURRENT BRANCH: %s
+
+REQUIREMENTS:
+1. Follow conventional branch naming patterns (feature/, bugfix/, hotfix/, docs/, etc.)
+2. Use kebab-case formatting (lowercase with hyphens)
+3. Keep names concise but descriptive (max 50 characters)
+4. Extract key concepts from commit message and file paths
+5. Assign confidence scores (1-10) based on relevance
+
+RESPONSE FORMAT (JSON):
+{
+  "suggestions": [
+    {
+      "name": "feature/user-authentication",
+      "type": "feature",
+      "description": "Implements user authentication system",
+      "confidence": 9
+    }
+  ]
+}
+
+Generate suggestions now:`, commitMessage, strings.Join(changedFiles, "\n"), currentBranch)
+
+		// Use official Ollama API for branch suggestions
+		req := &api.GenerateRequest{
+			Model:  c.model,
+			Prompt: prompt,
+		}
+
+		ctx := context.Background()
+		var fullResponse strings.Builder
+
+		err := c.client.Generate(ctx, req, func(resp api.GenerateResponse) error {
+			fullResponse.WriteString(resp.Response)
+
+			// Send streaming chunks for UI effect
+			ch <- StreamChunk{
+				Content:    resp.Response,
+				IsComplete: resp.Done,
+				Error:      nil,
+			}
+
+			return nil
+		})
+
+		if err != nil {
+			ch <- StreamChunk{
+				Content:    "",
+				IsComplete: true,
+				Error:      fmt.Errorf("failed to generate with Ollama: %w", err),
+			}
+		}
+	}()
+
+	return ch, nil
+}
+
+// StreamMergeMessage generates merge messages with real-time streaming
+func (c *OllamaClient) StreamMergeMessage(sourceBranch, targetBranch string, changedFiles []string, commitsAhead int) (<-chan StreamChunk, error) {
+	if c.model == "" {
+		ch := make(chan StreamChunk, 1)
+		ch <- StreamChunk{
+			Content:    "",
+			IsComplete: true,
+			Error:      fmt.Errorf("no model selected. Please select a model first"),
+		}
+		close(ch)
+		return ch, nil
+	}
+
+	ch := make(chan StreamChunk, 10)
+
+	go func() {
+		defer close(ch)
+
+		prompt := fmt.Sprintf(`You are an expert Git workflow assistant. Generate a clear and informative merge commit message for the following merge operation.
+
+MERGE DETAILS:
+Source Branch: %s
+Target Branch: %s
+Commits Being Merged: %d
+Changed Files: %d
+
+CHANGED FILES:
+%s
+
+REQUIREMENTS:
+1. Follow conventional commit format if applicable
+2. Be concise but descriptive (50-72 characters for subject line)
+3. Include the feature/branch name context
+4. Mention key changes or functionality being merged
+5. Use present tense ("Merge" not "Merged")
+
+EXAMPLES:
+- "Merge feature/user-authentication into main"
+- "Merge bugfix/login-timeout into develop"
+- "feat: merge user authentication system from feature/auth"
+
+Generate a merge commit message now:`, sourceBranch, targetBranch, commitsAhead, len(changedFiles), strings.Join(changedFiles, "\n"))
+
+		// Use official Ollama API for streaming merge messages
+		req := &api.GenerateRequest{
+			Model:  c.model,
+			Prompt: prompt,
+		}
+
+		ctx := context.Background()
+		var fullResponse strings.Builder
+
+		err := c.client.Generate(ctx, req, func(resp api.GenerateResponse) error {
+			fullResponse.WriteString(resp.Response)
+
+			// For the final chunk, process the merge message
+			if resp.Done {
+				mergeMessage := strings.TrimSpace(fullResponse.String())
+
+				// Ensure it starts with "Merge" if it doesn't already
+				if !strings.HasPrefix(strings.ToLower(mergeMessage), "merge") &&
+					!strings.Contains(strings.ToLower(mergeMessage), "feat:") &&
+					!strings.Contains(strings.ToLower(mergeMessage), "fix:") {
+					mergeMessage = fmt.Sprintf("Merge %s into %s\n\n%s", sourceBranch, targetBranch, mergeMessage)
+				}
+
+				ch <- StreamChunk{
+					Content:    mergeMessage,
+					IsComplete: true,
+					Error:      nil,
+				}
+			} else {
+				ch <- StreamChunk{
+					Content:    resp.Response,
+					IsComplete: false,
+					Error:      nil,
+				}
+			}
+
+			return nil
+		})
+
+		if err != nil {
+			ch <- StreamChunk{
+				Content:    "",
+				IsComplete: true,
+				Error:      fmt.Errorf("failed to generate with Ollama: %w", err),
+			}
+		}
+	}()
+
+	return ch, nil
 }

@@ -63,6 +63,10 @@ func runGcommit(cmd *cobra.Command, args []string) error {
 
 	// Initialize configuration manager and UI client
 	configManager := config.New()
+	cfg, err := configManager.Load()
+	if err != nil {
+		return fmt.Errorf("failed to load config: %w", err)
+	}
 	uiClient := ui.New(verbose)
 
 	// Determine AI provider (priority: flag > interactive selection)
@@ -78,7 +82,6 @@ func runGcommit(cmd *cobra.Command, args []string) error {
 
 	// Initialize AI client based on provider
 	var aiClient ai.Provider
-	var err error
 
 	switch provider {
 	case "gemini":
@@ -258,8 +261,16 @@ func runGcommit(cmd *cobra.Command, args []string) error {
 	}
 
 	// Generate commit message using AI with user signature
-	uiClient.ShowSpinner("Generating commit message with AI...")
-	commitMsg, err := aiClient.GenerateCommitMessage(prompter.BuildPromptWithUserSignature(diff, prompt.GitmojiStyle, "English", userSignature))
+	var commitMsg string
+
+	// Check if streaming is enabled
+	if cfg.EnableStreaming {
+		commitMsg, err = uiClient.StreamCommitMessage(cmd.Context(), aiClient, prompter.BuildPromptWithUserSignature(diff, prompt.GitmojiStyle, "English", userSignature))
+	} else {
+		uiClient.ShowSpinner("Generating commit message with AI...")
+		commitMsg, err = aiClient.GenerateCommitMessage(prompter.BuildPromptWithUserSignature(diff, prompt.GitmojiStyle, "English", userSignature))
+	}
+
 	if err != nil {
 		return fmt.Errorf("failed to generate commit message: %w", err)
 	}
@@ -287,15 +298,27 @@ func runGcommit(cmd *cobra.Command, args []string) error {
 
 			if action == "regenerate" {
 				// Regenerate the commit message with previous message context
-				uiClient.ShowSpinner("Regenerating commit message with AI...")
-				newCommitMsg, err := aiClient.GenerateCommitMessage(prompter.BuildPromptWithUserSignatureAndPrevious(diff, prompt.GitmojiStyle, "English", userSignature, commitMsg))
+				var newCommitMsg string
+
+				if cfg.EnableStreaming {
+					newCommitMsg, err = uiClient.StreamCommitMessage(cmd.Context(), aiClient, prompter.BuildPromptWithUserSignatureAndPrevious(diff, prompt.GitmojiStyle, "English", userSignature, commitMsg))
+				} else {
+					uiClient.ShowSpinner("Regenerating commit message with AI...")
+					newCommitMsg, err = aiClient.GenerateCommitMessage(prompter.BuildPromptWithUserSignatureAndPrevious(diff, prompt.GitmojiStyle, "English", userSignature, commitMsg))
+				}
+
 				if err != nil {
-					uiClient.HideSpinner()
+					if !cfg.EnableStreaming {
+						uiClient.HideSpinner()
+					}
 					uiClient.ShowError(fmt.Sprintf("❌ Failed to regenerate: %v", err))
 					uiClient.ShowInfo("💡 Using previous message instead")
 					break
 				}
-				uiClient.HideSpinner()
+
+				if !cfg.EnableStreaming {
+					uiClient.HideSpinner()
+				}
 				uiClient.ShowSuccess("🔄 Regenerated commit message:")
 				uiClient.ShowCommitMessage(newCommitMsg)
 				commitMsg = newCommitMsg
@@ -330,9 +353,25 @@ func runGcommit(cmd *cobra.Command, args []string) error {
 		}
 
 		// Generate branch suggestions using AI
-		uiClient.ShowSpinner("Generating branch name suggestions...")
-		suggestions, err := aiClient.SuggestBranchNames(commitMsg, fileNames, currentBranch)
-		uiClient.HideSpinner()
+		var suggestions []ai.BranchSuggestion
+
+		if cfg.EnableStreaming {
+			// For streaming, we get the raw JSON response and need to parse it
+			jsonResponse, err := uiClient.StreamBranchSuggestions(cmd.Context(), aiClient, commitMsg, fileNames, currentBranch)
+			if err != nil {
+				uiClient.ShowWarning(fmt.Sprintf("Could not generate branch suggestions: %v", err))
+			} else {
+				// Parse the JSON response to get suggestions
+				suggestions, err = ai.ParseBranchSuggestions(jsonResponse)
+				if err != nil {
+					uiClient.ShowWarning(fmt.Sprintf("Could not parse branch suggestions: %v", err))
+				}
+			}
+		} else {
+			uiClient.ShowSpinner("Generating branch name suggestions...")
+			suggestions, err = aiClient.SuggestBranchNames(commitMsg, fileNames, currentBranch)
+			uiClient.HideSpinner()
+		}
 
 		if err != nil {
 			uiClient.ShowWarning(fmt.Sprintf("Could not generate branch suggestions: %v", err))
@@ -444,6 +483,48 @@ func runGcommit(cmd *cobra.Command, args []string) error {
 
 	uiClient.ShowSuccess("✨ Successfully committed changes!")
 
+	// Check if we should offer merge options (only if we're on a feature branch)
+	currentBranch, err = gitClient.GetCurrentBranch()
+	if err == nil && !isOnMain {
+		// Determine target branch for merge
+		targetBranch := "main"
+		for _, mainBranch := range branchConfig.MainBranches {
+			// Check if this main branch exists
+			if err := gitClient.SwitchBranch(mainBranch); err == nil {
+				targetBranch = mainBranch
+				// Switch back to current branch
+				gitClient.SwitchBranch(currentBranch)
+				break
+			}
+		}
+
+		// Get merge information
+		mergeInfo, err := gitClient.GetMergeInfo(targetBranch)
+		if err == nil && mergeInfo.CommitsAhead > 0 {
+			// Show merge prompt
+			action, err := uiClient.ShowMergePrompt(mergeInfo)
+			if err == nil {
+				switch action {
+				case "merge_delete", "merge_keep":
+					if err := handleMergeFlow(uiClient, gitClient, aiClient, mergeInfo, action == "merge_delete", verbose); err != nil {
+						uiClient.ShowError(fmt.Sprintf("Merge failed: %v", err))
+					}
+				case "copy_command":
+					// Show strategy selection first
+					options := gitClient.GetMergeOptions(mergeInfo)
+					strategy, err := uiClient.ShowMergeStrategySelection(options)
+					if err == nil {
+						uiClient.ShowMergeCommandCopy(mergeInfo.SourceBranch, mergeInfo.TargetBranch, strategy)
+					}
+				case "preview":
+					uiClient.ShowMergePreview(mergeInfo)
+				case "cancel":
+					// Continue with normal flow
+				}
+			}
+		}
+	}
+
 	// Push to remote origin if requested
 	if push {
 		uiClient.ShowSpinner("Pushing to remote origin...")
@@ -512,4 +593,158 @@ func showProviderSelection(configManager *config.Manager, uiClient *ui.Client) (
 
 	// Show provider selection UI
 	return uiClient.ShowProviderSelection(providers)
+}
+
+// handleMergeFlow handles the complete merge workflow
+func handleMergeFlow(uiClient *ui.Client, gitClient *git.Client, aiClient ai.Provider, mergeInfo *git.MergeInfo, deleteBranch bool, verbose bool) error {
+	// Show merge strategy selection
+	options := gitClient.GetMergeOptions(mergeInfo)
+	strategy, err := uiClient.ShowMergeStrategySelection(options)
+	if err != nil {
+		return fmt.Errorf("merge strategy selection failed: %w", err)
+	}
+
+	// Generate AI merge message for non-fast-forward merges
+	var mergeMessage string
+	if strategy != git.MergeStrategyFastForward {
+		uiClient.ShowSpinner("Generating merge commit message...")
+		mergeMessage, err = aiClient.GenerateMergeMessage(
+			mergeInfo.SourceBranch,
+			mergeInfo.TargetBranch,
+			mergeInfo.FilesChanged,
+			mergeInfo.CommitsAhead,
+		)
+		uiClient.HideSpinner()
+
+		if err != nil {
+			if verbose {
+				uiClient.ShowVerboseInfo(fmt.Sprintf("AI merge message generation failed: %v", err))
+			}
+			// Fallback to default merge message
+			mergeMessage = fmt.Sprintf("Merge %s into %s", mergeInfo.SourceBranch, mergeInfo.TargetBranch)
+		} else {
+			uiClient.ShowSuccess("Generated merge commit message:")
+			uiClient.ShowCommitMessage(mergeMessage)
+		}
+	}
+
+	// Check for conflicts before merging
+	if mergeInfo.HasConflicts {
+		action, err := uiClient.ShowMergeConflicts(mergeInfo.ConflictFiles)
+		if err != nil {
+			return fmt.Errorf("conflict resolution failed: %w", err)
+		}
+
+		switch action {
+		case "abort":
+			return fmt.Errorf("merge aborted due to conflicts")
+		case "guide":
+			uiClient.ShowInfo("🛠️  Conflict Resolution Guide:")
+			uiClient.ShowInfo("1. Manually edit conflicted files to resolve conflicts")
+			uiClient.ShowInfo("2. Remove conflict markers (<<<<<<< ======= >>>>>>>)")
+			uiClient.ShowInfo("3. Stage resolved files: git add <file>")
+			uiClient.ShowInfo("4. Run gcommit again to retry the merge")
+			return fmt.Errorf("manual conflict resolution required")
+		case "show_files":
+			uiClient.ShowInfo("📝 Conflicted files:")
+			for _, file := range mergeInfo.ConflictFiles {
+				uiClient.ShowInfo(fmt.Sprintf("  ⚠️  %s", file))
+			}
+			return fmt.Errorf("manual conflict resolution required")
+		case "retry":
+			// Continue with merge attempt
+		}
+	}
+
+	// Perform the merge
+	uiClient.ShowSpinner(fmt.Sprintf("Merging %s into %s...", mergeInfo.SourceBranch, mergeInfo.TargetBranch))
+	err = gitClient.ExecuteMerge(strategy, mergeInfo.SourceBranch, mergeInfo.TargetBranch, mergeMessage)
+	uiClient.HideSpinner()
+
+	if err != nil {
+		return fmt.Errorf("merge execution failed: %w", err)
+	}
+
+	// Show merge success
+	uiClient.ShowMergeSuccess(mergeInfo.SourceBranch, mergeInfo.TargetBranch, strategy)
+
+	// Handle post-merge actions
+	postActions, err := uiClient.ShowPostMergeActions(mergeInfo.SourceBranch, mergeInfo.TargetBranch)
+	if err != nil {
+		if verbose {
+			uiClient.ShowVerboseInfo(fmt.Sprintf("Post-merge actions selection failed: %v", err))
+		}
+		// Continue without post-merge actions
+	} else {
+		for _, action := range postActions {
+			switch action {
+			case "push":
+				uiClient.ShowSpinner("Pushing merged changes to origin...")
+				if err := gitClient.Push(); err != nil {
+					uiClient.HideSpinner()
+					uiClient.ShowWarning(fmt.Sprintf("Failed to push: %v", err))
+				} else {
+					uiClient.HideSpinner()
+					uiClient.ShowSuccess("🚀 Pushed merged changes to origin!")
+				}
+
+			case "delete_local":
+				if deleteBranch {
+					if err := gitClient.DeleteBranch(mergeInfo.SourceBranch, false); err != nil {
+						uiClient.ShowWarning(fmt.Sprintf("Failed to delete local branch: %v", err))
+					} else {
+						uiClient.ShowSuccess(fmt.Sprintf("🗑️  Deleted local branch: %s", mergeInfo.SourceBranch))
+					}
+				}
+
+			case "delete_remote":
+				if err := gitClient.DeleteRemoteBranch(mergeInfo.SourceBranch); err != nil {
+					uiClient.ShowWarning(fmt.Sprintf("Failed to delete remote branch: %v", err))
+				} else {
+					uiClient.ShowSuccess(fmt.Sprintf("🌐 Deleted remote branch: %s", mergeInfo.SourceBranch))
+				}
+
+			case "create_tag":
+				var tagName string
+				uiClient.ShowInfo("Enter tag name (e.g., v1.0.0):")
+				fmt.Print("Tag name: ")
+				fmt.Scanln(&tagName)
+				if tagName != "" {
+					tagMessage := fmt.Sprintf("Release %s", tagName)
+					if err := gitClient.CreateTag(tagName, tagMessage); err != nil {
+						uiClient.ShowWarning(fmt.Sprintf("Failed to create tag: %v", err))
+					} else {
+						uiClient.ShowSuccess(fmt.Sprintf("🏷️  Created tag: %s", tagName))
+					}
+				}
+
+			case "generate_summary":
+				summary := fmt.Sprintf(`🎉 Merge Summary
+
+**Merged:** %s → %s
+**Strategy:** %s
+**Commits:** %d
+**Files Changed:** %d
+
+**Changed Files:**
+%s
+
+**Merge Message:**
+%s`,
+					mergeInfo.SourceBranch, mergeInfo.TargetBranch,
+					strategy, mergeInfo.CommitsAhead, len(mergeInfo.FilesChanged),
+					strings.Join(mergeInfo.FilesChanged, "\n"), mergeMessage)
+
+				if err := uiClient.CopyToClipboard(summary); err != nil {
+					uiClient.ShowWarning("Failed to copy summary to clipboard")
+					uiClient.ShowInfo("Merge Summary:")
+					uiClient.ShowInfo(summary)
+				} else {
+					uiClient.ShowSuccess("📋 Merge summary copied to clipboard!")
+				}
+			}
+		}
+	}
+
+	return nil
 }

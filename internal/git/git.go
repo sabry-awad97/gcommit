@@ -403,6 +403,37 @@ type BranchConfig struct {
 	CustomPrefixes    []string
 }
 
+// MergeInfo contains information about a potential merge
+type MergeInfo struct {
+	SourceBranch   string
+	TargetBranch   string
+	CommitsAhead   int
+	CommitsBehind  int
+	FilesChanged   []string
+	CanFastForward bool
+	HasConflicts   bool
+	ConflictFiles  []string
+}
+
+// MergeStrategy represents different merge strategies
+type MergeStrategy string
+
+const (
+	MergeStrategyFastForward MergeStrategy = "fast-forward"
+	MergeStrategyMergeCommit MergeStrategy = "merge-commit"
+	MergeStrategySquash      MergeStrategy = "squash"
+	MergeStrategyRebase      MergeStrategy = "rebase"
+)
+
+// MergeOption represents a merge option with metadata
+type MergeOption struct {
+	Strategy    MergeStrategy
+	Name        string
+	Description string
+	Available   bool
+	Recommended bool
+}
+
 // GetStatusDisplay returns the display text and color for a git status
 func (fs FileStatus) GetStatusDisplay() (string, string) {
 	switch fs.Status {
@@ -542,5 +573,287 @@ func (c *Client) PushBranch(branchName string, setUpstream bool) error {
 		return fmt.Errorf("failed to push branch %s: %w", branchName, err)
 	}
 
+	return nil
+}
+
+// GetMergeInfo analyzes the current branch for merge readiness
+func (c *Client) GetMergeInfo(targetBranch string) (*MergeInfo, error) {
+	currentBranch, err := c.GetCurrentBranch()
+	if err != nil {
+		return nil, fmt.Errorf("failed to get current branch: %w", err)
+	}
+
+	if currentBranch == targetBranch {
+		return nil, fmt.Errorf("cannot merge branch into itself")
+	}
+
+	// Get commits ahead/behind
+	commitsAhead, commitsBehind, err := c.getCommitComparison(currentBranch, targetBranch)
+	if err != nil {
+		return nil, fmt.Errorf("failed to get commit comparison: %w", err)
+	}
+
+	// Get changed files
+	changedFiles, err := c.getChangedFilesBetweenBranches(currentBranch, targetBranch)
+	if err != nil {
+		return nil, fmt.Errorf("failed to get changed files: %w", err)
+	}
+
+	// Check if fast-forward is possible
+	canFastForward, err := c.canFastForward(currentBranch, targetBranch)
+	if err != nil {
+		return nil, fmt.Errorf("failed to check fast-forward possibility: %w", err)
+	}
+
+	// Check for merge conflicts
+	hasConflicts, conflictFiles, err := c.checkMergeConflicts(currentBranch, targetBranch)
+	if err != nil {
+		return nil, fmt.Errorf("failed to check merge conflicts: %w", err)
+	}
+
+	return &MergeInfo{
+		SourceBranch:   currentBranch,
+		TargetBranch:   targetBranch,
+		CommitsAhead:   commitsAhead,
+		CommitsBehind:  commitsBehind,
+		FilesChanged:   changedFiles,
+		CanFastForward: canFastForward,
+		HasConflicts:   hasConflicts,
+		ConflictFiles:  conflictFiles,
+	}, nil
+}
+
+// getCommitComparison returns commits ahead and behind between branches
+func (c *Client) getCommitComparison(sourceBranch, targetBranch string) (int, int, error) {
+	// Get commits ahead (source has commits that target doesn't)
+	cmd := exec.Command("git", "rev-list", "--count", targetBranch+".."+sourceBranch)
+	output, err := cmd.Output()
+	if err != nil {
+		return 0, 0, fmt.Errorf("failed to get commits ahead: %w", err)
+	}
+	commitsAhead := 0
+	if len(strings.TrimSpace(string(output))) > 0 {
+		fmt.Sscanf(strings.TrimSpace(string(output)), "%d", &commitsAhead)
+	}
+
+	// Get commits behind (target has commits that source doesn't)
+	cmd = exec.Command("git", "rev-list", "--count", sourceBranch+".."+targetBranch)
+	output, err = cmd.Output()
+	if err != nil {
+		return 0, 0, fmt.Errorf("failed to get commits behind: %w", err)
+	}
+	commitsBehind := 0
+	if len(strings.TrimSpace(string(output))) > 0 {
+		fmt.Sscanf(strings.TrimSpace(string(output)), "%d", &commitsBehind)
+	}
+
+	return commitsAhead, commitsBehind, nil
+}
+
+// getChangedFilesBetweenBranches returns files changed between branches
+func (c *Client) getChangedFilesBetweenBranches(sourceBranch, targetBranch string) ([]string, error) {
+	cmd := exec.Command("git", "diff", "--name-only", targetBranch+".."+sourceBranch)
+	output, err := cmd.Output()
+	if err != nil {
+		return nil, fmt.Errorf("failed to get changed files: %w", err)
+	}
+
+	files := strings.Split(strings.TrimSpace(string(output)), "\n")
+	if len(files) == 1 && files[0] == "" {
+		return []string{}, nil
+	}
+
+	return files, nil
+}
+
+// canFastForward checks if a fast-forward merge is possible
+func (c *Client) canFastForward(sourceBranch, targetBranch string) (bool, error) {
+	// Fast-forward is possible if target branch is an ancestor of source branch
+	// and source branch has no commits that target doesn't have
+	cmd := exec.Command("git", "merge-base", "--is-ancestor", targetBranch, sourceBranch)
+	err := cmd.Run()
+	if err != nil {
+		return false, nil // Not an ancestor, so no fast-forward
+	}
+
+	// Check if target has any commits that source doesn't have
+	_, commitsBehind, err := c.getCommitComparison(sourceBranch, targetBranch)
+	if err != nil {
+		return false, err
+	}
+
+	return commitsBehind == 0, nil
+}
+
+// checkMergeConflicts checks for potential merge conflicts
+func (c *Client) checkMergeConflicts(sourceBranch, targetBranch string) (bool, []string, error) {
+	// Create a temporary merge to check for conflicts
+	cmd := exec.Command("git", "merge-tree",
+		fmt.Sprintf("$(git merge-base %s %s)", sourceBranch, targetBranch),
+		sourceBranch, targetBranch)
+
+	output, err := cmd.Output()
+	if err != nil {
+		// If merge-tree fails, assume no conflicts for now
+		return false, []string{}, nil
+	}
+
+	outputStr := string(output)
+	if strings.Contains(outputStr, "<<<<<<< ") {
+		// Parse conflict files from output
+		lines := strings.Split(outputStr, "\n")
+		var conflictFiles []string
+		for _, line := range lines {
+			if strings.HasPrefix(line, "changed in both") {
+				parts := strings.Fields(line)
+				if len(parts) > 3 {
+					conflictFiles = append(conflictFiles, parts[len(parts)-1])
+				}
+			}
+		}
+		return true, conflictFiles, nil
+	}
+
+	return false, []string{}, nil
+}
+
+// GetMergeOptions returns available merge strategies for the current situation
+func (c *Client) GetMergeOptions(mergeInfo *MergeInfo) []MergeOption {
+	options := []MergeOption{
+		{
+			Strategy:    MergeStrategyFastForward,
+			Name:        "🚀 Fast-forward merge",
+			Description: "Clean linear history - moves target branch pointer forward",
+			Available:   mergeInfo.CanFastForward && !mergeInfo.HasConflicts,
+			Recommended: mergeInfo.CanFastForward && !mergeInfo.HasConflicts,
+		},
+		{
+			Strategy:    MergeStrategyMergeCommit,
+			Name:        "🔀 Merge commit",
+			Description: "Preserves branch context with explicit merge commit",
+			Available:   !mergeInfo.HasConflicts,
+			Recommended: !mergeInfo.CanFastForward && !mergeInfo.HasConflicts,
+		},
+		{
+			Strategy:    MergeStrategySquash,
+			Name:        "📦 Squash merge",
+			Description: "Combines all commits into single commit on target branch",
+			Available:   !mergeInfo.HasConflicts,
+			Recommended: false,
+		},
+		{
+			Strategy:    MergeStrategyRebase,
+			Name:        "📈 Rebase and merge",
+			Description: "Replays commits on top of target branch for linear history",
+			Available:   !mergeInfo.HasConflicts && mergeInfo.CommitsBehind == 0,
+			Recommended: false,
+		},
+	}
+
+	return options
+}
+
+// ExecuteMerge performs the actual merge operation
+func (c *Client) ExecuteMerge(strategy MergeStrategy, sourceBranch, targetBranch, mergeMessage string) error {
+	// Switch to target branch first
+	if err := c.SwitchBranch(targetBranch); err != nil {
+		return fmt.Errorf("failed to switch to target branch: %w", err)
+	}
+
+	var cmd *exec.Cmd
+	switch strategy {
+	case MergeStrategyFastForward:
+		cmd = exec.Command("git", "merge", "--ff-only", sourceBranch)
+	case MergeStrategyMergeCommit:
+		if mergeMessage != "" {
+			cmd = exec.Command("git", "merge", "--no-ff", "-m", mergeMessage, sourceBranch)
+		} else {
+			cmd = exec.Command("git", "merge", "--no-ff", sourceBranch)
+		}
+	case MergeStrategySquash:
+		cmd = exec.Command("git", "merge", "--squash", sourceBranch)
+	case MergeStrategyRebase:
+		// First rebase, then merge
+		rebaseCmd := exec.Command("git", "rebase", targetBranch, sourceBranch)
+		if err := rebaseCmd.Run(); err != nil {
+			return fmt.Errorf("failed to rebase: %w", err)
+		}
+		cmd = exec.Command("git", "merge", "--ff-only", sourceBranch)
+	default:
+		return fmt.Errorf("unsupported merge strategy: %s", strategy)
+	}
+
+	cmd.Stdout = os.Stdout
+	cmd.Stderr = os.Stderr
+
+	if err := cmd.Run(); err != nil {
+		return fmt.Errorf("merge failed: %w", err)
+	}
+
+	// For squash merge, we need to commit manually
+	if strategy == MergeStrategySquash {
+		commitCmd := exec.Command("git", "commit")
+		if mergeMessage != "" {
+			commitCmd = exec.Command("git", "commit", "-m", mergeMessage)
+		}
+		commitCmd.Stdout = os.Stdout
+		commitCmd.Stderr = os.Stderr
+
+		if err := commitCmd.Run(); err != nil {
+			return fmt.Errorf("failed to commit squash merge: %w", err)
+		}
+	}
+
+	return nil
+}
+
+// SwitchBranch switches to the specified branch
+func (c *Client) SwitchBranch(branchName string) error {
+	cmd := exec.Command("git", "checkout", branchName)
+	if err := cmd.Run(); err != nil {
+		return fmt.Errorf("failed to switch to branch %s: %w", branchName, err)
+	}
+	return nil
+}
+
+// DeleteBranch deletes a local branch
+func (c *Client) DeleteBranch(branchName string, force bool) error {
+	var cmd *exec.Cmd
+	if force {
+		cmd = exec.Command("git", "branch", "-D", branchName)
+	} else {
+		cmd = exec.Command("git", "branch", "-d", branchName)
+	}
+
+	if err := cmd.Run(); err != nil {
+		return fmt.Errorf("failed to delete branch %s: %w", branchName, err)
+	}
+	return nil
+}
+
+// DeleteRemoteBranch deletes a remote branch
+func (c *Client) DeleteRemoteBranch(branchName string) error {
+	cmd := exec.Command("git", "push", "origin", "--delete", branchName)
+	cmd.Stdout = os.Stdout
+	cmd.Stderr = os.Stderr
+
+	if err := cmd.Run(); err != nil {
+		return fmt.Errorf("failed to delete remote branch %s: %w", branchName, err)
+	}
+	return nil
+}
+
+// CreateTag creates a git tag
+func (c *Client) CreateTag(tagName, message string) error {
+	var cmd *exec.Cmd
+	if message != "" {
+		cmd = exec.Command("git", "tag", "-a", tagName, "-m", message)
+	} else {
+		cmd = exec.Command("git", "tag", tagName)
+	}
+
+	if err := cmd.Run(); err != nil {
+		return fmt.Errorf("failed to create tag %s: %w", tagName, err)
+	}
 	return nil
 }

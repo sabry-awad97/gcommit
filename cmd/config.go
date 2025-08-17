@@ -27,14 +27,16 @@ var configSetCmd = &cobra.Command{
 	Long: `Set a configuration value.
 
 Available keys:
-  gemini-api-key  Google Gemini API key
-  ollama-url      Ollama base URL (default: http://localhost:11434)
-  user.name       Git user name for Signed-off-by
-  user.email      Git user email for Signed-off-by
+  gemini-api-key    Google Gemini API key
+  ollama-url        Ollama base URL (default: http://localhost:11434)
+  enable-streaming  Enable real-time streaming for AI responses (true/false)
+  user.name         Git user name for Signed-off-by
+  user.email        Git user email for Signed-off-by
 
 Examples:
   gcommit config set gemini-api-key your-gemini-api-key
   gcommit config set ollama-url http://localhost:11434
+  gcommit config set enable-streaming true
   gcommit config set user.name "Your Name"
   gcommit config set user.email "your.email@example.com"`,
 	Args: cobra.ExactArgs(2),
@@ -47,14 +49,16 @@ var configGetCmd = &cobra.Command{
 	Long: `Get a configuration value.
 
 Available keys:
-  gemini-api-key  Google Gemini API key
-  ollama-url      Ollama base URL
-  user.name       Git user name for Signed-off-by
-  user.email      Git user email for Signed-off-by
+  gemini-api-key    Google Gemini API key
+  ollama-url        Ollama base URL
+  enable-streaming  Enable real-time streaming for AI responses
+  user.name         Git user name for Signed-off-by
+  user.email        Git user email for Signed-off-by
 
 Examples:
   gcommit config get gemini-api-key
   gcommit config get ollama-url
+  gcommit config get enable-streaming
   gcommit config get user.name`,
 	Args: cobra.ExactArgs(1),
 	RunE: runConfigGet,
@@ -100,6 +104,20 @@ func runConfigSet(cmd *cobra.Command, args []string) error {
 			return fmt.Errorf("failed to set Ollama URL: %w", err)
 		}
 		uiClient.ShowSuccess(fmt.Sprintf("Ollama URL set to %s", value))
+	case "enable-streaming":
+		var enabled bool
+		switch value {
+		case "true", "1", "yes", "on":
+			enabled = true
+		case "false", "0", "no", "off":
+			enabled = false
+		default:
+			return fmt.Errorf("invalid value for enable-streaming: %s (use true/false)", value)
+		}
+		if err := configManager.SetEnableStreaming(enabled); err != nil {
+			return fmt.Errorf("failed to set streaming configuration: %w", err)
+		}
+		uiClient.ShowSuccess(fmt.Sprintf("Streaming %s", map[bool]string{true: "enabled", false: "disabled"}[enabled]))
 	case "user.name":
 		// Get current email to preserve it
 		_, currentEmail, _ := configManager.GetUserInfo()
@@ -149,6 +167,12 @@ func runConfigGet(cmd *cobra.Command, args []string) error {
 			return fmt.Errorf("failed to get Ollama URL: %w", err)
 		}
 		fmt.Printf("Ollama URL: %s\n", url)
+	case "enable-streaming":
+		enabled, err := configManager.GetEnableStreaming()
+		if err != nil {
+			return fmt.Errorf("failed to get streaming configuration: %w", err)
+		}
+		fmt.Printf("Streaming enabled: %t\n", enabled)
 	case "user.name":
 		name, _, err := configManager.GetUserInfo()
 		if err != nil {
@@ -212,6 +236,9 @@ func runConfigShow(cmd *cobra.Command, args []string) error {
 		ollamaURL = "http://localhost:11434" // Default
 	}
 	fmt.Printf("Ollama URL: %s\n", ollamaURL)
+
+	// Streaming Configuration
+	fmt.Printf("Streaming enabled: %t\n", config.EnableStreaming)
 
 	// User Information
 	if config.UserName == "" {

@@ -15,6 +15,9 @@ type Config struct {
 	// AI provider configuration
 	GeminiAPIKey string `json:"gemini_api_key,omitempty"` // Gemini API key
 	OllamaURL    string `json:"ollama_url,omitempty"`     // Ollama base URL
+
+	// UI configuration
+	EnableStreaming bool `json:"enable_streaming"` // Enable real-time streaming for AI responses
 }
 
 // Manager handles configuration operations
@@ -173,4 +176,25 @@ func (m *Manager) GetOllamaURL() (string, error) {
 	}
 
 	return url, nil
+}
+
+// SetEnableStreaming sets the streaming configuration
+func (m *Manager) SetEnableStreaming(enabled bool) error {
+	config, err := m.Load()
+	if err != nil {
+		return err
+	}
+
+	config.EnableStreaming = enabled
+	return m.Save(config)
+}
+
+// GetEnableStreaming gets the streaming configuration
+func (m *Manager) GetEnableStreaming() (bool, error) {
+	config, err := m.Load()
+	if err != nil {
+		return false, err
+	}
+
+	return config.EnableStreaming, nil
 }
